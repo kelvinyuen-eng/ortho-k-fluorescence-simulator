@@ -1,0 +1,13 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
+
+# Local scratch — never commit raw patient exports or identifiable files
+*.pdf
+exports/
+raw/
+private/

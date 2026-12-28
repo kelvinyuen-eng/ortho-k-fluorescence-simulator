@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ortho-K / RGP Fluorescence Pattern Simulator</title>
+<meta name="description" content="Open-source simulator of ortho-k (OCUVIQ dK-4 style) and RGP fluorescein fitting patterns, with anonymised case-data contribution.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Ortho-K / RGP Fluorescence Pattern Simulator</h1>
+  <p class="subtitle">Predict the fluorescein pattern before you fit — dK-4-style ortho-k and simple RGP,
+  over a conic demo cornea, checked against published fitting-guide criteria.</p>
+  <p class="caveat"><strong>Educational tool, not a medical device.</strong> The lens geometry is a
+  four-zone reverse-geometry <em>approximation</em>: manufacturers do not publish zone radii or sagittal
+  depths, so simulated tear-layer thickness is an estimate for learning and pre-fitting discussion,
+  never a substitute for on-eye fluorescein assessment and topography.</p>
+</header>
+
+<main>
+  <section class="panel inputs" aria-label="Inputs">
+    <h2>Demo cornea &amp; refraction</h2>
+    <div class="grid">
+      <label>Flat K (D)<input type="number" id="flatK" step="0.25" min="35" max="55" value="42.50"></label>
+      <label>Steep K (D)<input type="number" id="steepK" step="0.25" min="35" max="55" value="43.75"></label>
+      <label>Flat axis (°)<input type="number" id="axis" step="1" min="0" max="180" value="180"></label>
+      <label>Eccentricity e<input type="number" id="ecc" step="0.05" min="0" max="0.95" value="0.50"></label>
+      <label>HVID (mm)<input type="number" id="hvid" step="0.1" min="9" max="14" value="11.6"></label>
+      <label>Rx sphere (D)<input type="number" id="rxSph" step="0.25" value="-4.00"></label>
+      <label>Rx cyl (D)<input type="number" id="rxCyl" step="0.25" value="-1.00"></label>
+      <label>Vertex distance (mm)<input type="number" id="vertex" step="0.5" min="0" max="20" value="12"></label>
+    </div>
+
+    <h2>Lens</h2>
+    <div class="tabs" role="tablist">
+      <button type="button" id="tabDk4" class="tab active">Ortho-k (dK-4 style)</button>
+      <button type="button" id="tabRgp" class="tab">RGP</button>
+    </div>
+
+    <div id="dk4Inputs">
+      <div class="grid">
+        <label>Ref-K (D)<input type="number" id="refK" step="0.25" min="35" max="55" value="42.50"></label>
+        <label>Target power (D)<input type="number" id="target" step="0.25" max="0" value="-4.00"></label>
+        <label>OAD (mm)<input type="number" id="oad" step="0.1" min="10" max="11.6" value="11.0"></label>
+        <label>Jessen factor (D)<input type="number" id="jessen" step="0.25" min="0" max="1.5" value="0.75"></label>
+        <label>CVA
+          <select id="cva"><option value="-10">−10 µm</option><option value="0" selected>Std</option><option value="10">+10 µm</option></select>
+        </label>
+        <label>EV (edge elevation)
+          <select id="ev"><option value="-10">−10 µm</option><option value="0" selected>Std</option><option value="10">+10 µm</option></select>
+        </label>
+      </div>
+      <p class="hint" id="suggestions"></p>
+      <div class="row">
+        <button type="button" id="applyGuide">Apply guide suggestions (Ref-K = flat K, OAD = 95% HVID)</button>
+      </div>
+      <p class="hint">Guide advice: select Ref-K from the flattest K / flattest Sim-K, and try one step
+      <em>looser</em> in Ref-K to avoid a tight fit even when the pattern looks optimal.
+      Materials per guide: Boston XO (Dk/t 100) or Boston XO2 (Dk/t 146), centre thickness 0.20/0.22 mm.</p>
+    </div>
+
+    <div id="rgpInputs" hidden>
+      <div class="grid">
+        <label>Base curve (mm)<input type="number" id="rgpBc" step="0.05" min="6" max="9.5" value="7.94"></label>
+        <label>Diameter (mm)<input type="number" id="rgpDia" step="0.1" min="8" max="11" value="9.6"></label>
+      </div>
+      <p class="hint">Simple spherical RGP with a flattened peripheral curve; power output includes the tear lens.</p>
+    </div>
+
+    <h2>Centration</h2>
+    <div class="grid">
+      <label>Decentration X (mm)<input type="range" id="decX" step="0.1" min="-1.5" max="1.5" value="0"><span id="decXVal">0.0</span></label>
+      <label>Decentration Y (mm)<input type="range" id="decY" step="0.1" min="-1.5" max="1.5" value="0"><span id="decYVal">0.0</span></label>
+    </div>
+
+    <h2>Parameter sets</h2>
+    <div class="row">
+      <input type="text" id="setName" placeholder="Set name" aria-label="Parameter set name">
+      <button type="button" id="saveSet">Save</button>
+      <select id="setList" aria-label="Saved parameter sets"></select>
+      <button type="button" id="loadSet">Load</button>
+      <button type="button" id="deleteSet">Delete</button>
+    </div>
+    <div class="row">
+      <button type="button" id="exportJson">Export JSON</button>
+      <label class="fileBtn">Import JSON<input type="file" id="importJson" accept="application/json" hidden></label>
+    </div>
+    <p class="hint">Sets are stored in your browser (localStorage) only. Nothing is uploaded.</p>
+  </section>
+
+  <section class="panel view" aria-label="Simulated pattern">
+    <h2>Simulated fluorescein pattern</h2>
+    <canvas id="pattern" width="520" height="520"></canvas>
+    <div class="legend">
+      <span><i class="sw bearing"></i>bearing / touch</span>
+      <span><i class="sw thin"></i>thin tear layer</span>
+      <span><i class="sw pool"></i>pooling</span>
+      <span><i class="sw deep"></i>deep pooling</span>
+    </div>
+    <h3>Tear-layer profile (horizontal meridian)</h3>
+    <canvas id="profile" width="520" height="180"></canvas>
+    <p class="hint">White ring = lens edge; outer ring = HVID. Profile is tear-layer thickness in µm
+    across the horizontal meridian through the corneal centre.</p>
+  </section>
+
+  <section class="panel results" aria-label="Results">
+    <h2>Power &amp; prediction</h2>
+    <dl id="powerOut"></dl>
+    <h2>Fit assessment vs guide criteria</h2>
+    <ul id="checks" class="checks"></ul>
+    <p class="hint">Criteria summarised from the Oculus OCUVIQ dK-4 / dK-4 Toric Quick Fitting Guides
+    (see README). Metrics are read off the simulated tear layer, so treat pass/warn as indicative.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Open source (MIT). Contribute anonymised fitting cases via pull request — see
+  <a href="CONTRIBUTING.md">CONTRIBUTING.md</a> and <a href="data/README.md">data/README.md</a>.
+  No patient identifiers, ever.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

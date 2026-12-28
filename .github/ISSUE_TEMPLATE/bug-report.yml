@@ -1,0 +1,24 @@
+name: Bug report
+description: Simulator bug or clinically implausible output
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the parameter set (Export JSON) if the pattern/power output looks wrong. No patient identifiers.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: If this is a clinical plausibility issue, cite the fitting guide, paper, or anonymised case supporting the expected behaviour.
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser / OS
+      placeholder: e.g. Safari 18, iPadOS

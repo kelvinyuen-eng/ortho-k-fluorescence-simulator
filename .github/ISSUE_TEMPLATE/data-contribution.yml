@@ -1,0 +1,28 @@
+name: Data contribution question
+description: Ask about contributing an anonymised fitting case (submit cases via pull request)
+title: "[data] "
+labels: ["data"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Cases are submitted as JSON files under `data/cases/` via pull request —
+        see CONTRIBUTING.md and data/README.md. Use this issue only for questions
+        about the format or de-identification.
+
+        **Do not paste patient data into this issue.** No names, dates of birth,
+        exact dates, IDs, or identifiable exports — in issues, PRs, or commits.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Describe the format/de-identification question without any patient details.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: De-identification
+      options:
+        - label: I confirm this issue contains no patient or clinic identifiers.
+          required: true
