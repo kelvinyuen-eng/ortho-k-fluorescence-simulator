@@ -157,3 +157,104 @@ test("case schema: example valid, identifiers rejected, design enum complete", (
     rzdUm: 550, rzd2Um: 600, lzaDeg: 33, lza2Deg: 34, opticZoneMm: 6.0, material: "Paragon HDS 100" };
   assert.deepStrictEqual(validate(schema, crtCase), []);
 });
+
+/* --- Alignment-baseline calibration regression tests ---
+   Kelvin's case (2026-12-28): guide-conformant dK-4 Ref-K = flat K on a
+   flat, high-e, large-HVID cornea rendered deep pooling everywhere with
+   centre TLT ≈50 µm because the alignment/reverse curves were fixed
+   dioptric offsets from Ref-K. Baselines are now solved from corneal
+   shape; these tests pin the acceptance sweep. */
+const kelvinCornea = { flatK: 40.0, steepK: 41.25, axis: 8, ecc: 0.71, hvid: 12.3, rxSph: -1.75, rxCyl: -0.75, vertex: 10 };
+function metricsOn(design, cornea, extra) {
+  const p = Object.assign({}, base, { design }, extra || {});
+  const lens = app.buildLens(p, cornea);
+  const field = app.makeTltField(cornea, lens, 0, 0);
+  return { p, lens, field, m: app.profileMetrics(field, lens, 0) };
+}
+
+test("Kelvin's dK-4 case: bull's-eye, not deep pooling", () => {
+  const { m } = metricsOn("dk4", kelvinCornea,
+    { refK: 40.0, target: -2.25, oad: 11.5, jessen: 0.75, cva: 0, ev: -10 });
+  assert.ok(m.centreTltUm <= 15, `centre TLT ${m.centreTltUm} µm`);
+  assert.ok(m.centralBearingMm >= 2.5, `bearing ${m.centralBearingMm} mm`);
+  assert.ok(m.edgeLiftMm >= 0.2 && m.edgeLiftMm <= 0.7, `edge lift ${m.edgeLiftMm} mm`);
+});
+
+test("guide-conformant dK-4 sweep: K × e × target all bear centrally", () => {
+  for (const k of [40, 43, 46]) for (const e of [0.35, 0.55, 0.75]) for (const t of [-2, -4]) {
+    const c = { flatK: k, steepK: k + 1.25, axis: 180, ecc: e, hvid: 11.6, rxSph: t, rxCyl: -1, vertex: 12 };
+    const { m } = metricsOn("dk4", c,
+      { refK: k, target: t, oad: 11.0, jessen: 0.75, cva: 0, ev: 0 });
+    assert.ok(m.centreTltUm <= 20, `K${k} e${e} t${t} centre ${m.centreTltUm} µm`);
+    assert.ok(m.centralBearingMm >= 2.5, `K${k} e${e} t${t} bearing ${m.centralBearingMm} mm`);
+    assert.ok(Number.isFinite(m.edgeLiftMm) && m.edgeLiftMm >= 0.1 && m.edgeLiftMm <= 0.8,
+      `K${k} e${e} t${t} edge ${m.edgeLiftMm} mm`);
+  }
+});
+
+test("adjustment directions preserved after calibration", () => {
+  const dk = (extra) => metricsOn("dk4", kelvinCornea,
+    Object.assign({ refK: 40.0, target: -2.25, oad: 11.5, jessen: 0.75, cva: 0, ev: 0 }, extra));
+  const baseDk = dk({});
+  // Steeper Ref-K tightens (centre vaults, alignment clearance falls);
+  // looser Ref-K loosens (alignment clearance and edge lift rise).
+  assert.ok(dk({ refK: 40.5 }).m.centreTltUm > baseDk.m.centreTltUm, "Ref-K +0.50 vaults centre");
+  assert.ok(dk({ refK: 40.5 }).m.alignmentMeanUm < baseDk.m.alignmentMeanUm, "Ref-K +0.50 tightens alignment");
+  assert.ok(dk({ refK: 39.5 }).m.alignmentMeanUm > baseDk.m.alignmentMeanUm, "Ref-K −0.50 loosens alignment");
+  assert.ok(dk({ refK: 39.5 }).m.edgeLiftMm > baseDk.m.edgeLiftMm, "Ref-K −0.50 widens edge lift");
+  // CVA: +10 vaults the base zone (central raw clearance up), −10 bears
+  // harder. (Seated centre TLT is floored by the touch point, so assert
+  // on central sag / raw clearance.)
+  const sagCentre = (extra) => app.lensSag(0, dk(extra).lens) * 1000;
+  assert.ok(sagCentre({ cva: 10 }) < sagCentre({}) - 9, "CVA +10 increases central clearance");
+  assert.ok(sagCentre({ cva: -10 }) > sagCentre({}) + 9, "CVA −10 decreases central clearance");
+  assert.ok(dk({ cva: 10 }).m.centreTltUm >= baseDk.m.centreTltUm, "CVA +10 does not reduce centre TLT");
+  // EV +10 raises the edge: wider edge lift, less edge sag.
+  assert.ok(dk({ ev: 10 }).m.edgeLiftMm > dk({ ev: -10 }).m.edgeLiftMm, "EV +10 widens edge lift");
+  assert.ok(app.lensSag(5.7, dk({ ev: 10 }).lens) < app.lensSag(5.7, dk({ ev: -10 }).lens),
+    "EV +10 increases edge clearance");
+  // Contex e-value still ≈11 µm sag per 0.05 on the calibrated baseline.
+  const cxSag = (e) => app.lensSag(4.6, metricsOn("contex", kelvinCornea,
+    { cxK: 40.0, cxTarget: -2.25, cxE: e, cxDia: 10.6, cxOz: 6 }).lens) * 1000;
+  assert.ok(Math.abs((cxSag(0.76) - cxSag(0.71)) + 11) < 1, "Contex +0.05e loosens ≈11 µm");
+  // Euclid / DreamLens alignment offset +0.50 tightens.
+  for (const [design, key, extra] of [
+    ["euclid", "euAlign", { euTarget: -2.125, euDia: 11.3 }],
+    ["dreamlens", "dlAlign", { dlTarget: -2.25, dlDia: 10.5, dlOz: 6 }]
+  ]) {
+    const b = metricsOn(design, kelvinCornea, Object.assign({}, extra, { [key]: 0 }));
+    const tight = metricsOn(design, kelvinCornea, Object.assign({}, extra, { [key]: 0.5 }));
+    assert.ok(tight.m.centreTltUm > b.m.centreTltUm, `${design} alignment +0.50 vaults centre`);
+    assert.ok(tight.m.alignmentMeanUm < b.m.alignmentMeanUm, `${design} alignment +0.50 tightens`);
+  }
+});
+
+test("other designs at Kelvin's cornea with guide/default parameters", () => {
+  const cases = [
+    // Euclid: OAD = HVID − 1.0 = 11.3, target from Rx spherical equivalent
+    ["euclid", { euVariant: "emerald", euTarget: -2.125, euDia: 11.3, euAlign: 0 }],
+    ["contex", { cxK: 40.0, cxTarget: -2.25, cxE: 0.71, cxDia: 10.6, cxOz: 6 }],
+    ["dreamlens", { dlDia: 10.5, dlTarget: -2.25, dlAlign: 0, dlOz: 6 }],
+    // CRT: dia HVID − 1.0 → 11.5, BC from flat K + target − 0.50 (9.1 mm), RZD 550, LZA 33
+    ["crt", { crtBc: 9.1, crtRzd: 550, crtLza: 33, crtDia: 11.5, crtDual: false }],
+    ["menicon", { mnVariant: "bloom-night", mnDia: 10.6, mnTarget: -2.25, mnCompression: 0.75 }]
+  ];
+  for (const [design, extra] of cases) {
+    const { m } = metricsOn(design, kelvinCornea, extra);
+    assert.ok(Number.isFinite(m.centreTltUm), `${design} centre finite`);
+    assert.ok(m.centreTltUm <= 20, `${design} centre ${m.centreTltUm} µm`);
+    assert.ok(m.centralBearingMm >= 2.0, `${design} bearing ${m.centralBearingMm} mm`);
+    assert.ok(m.edgeLiftMm >= 0.15 && m.edgeLiftMm <= 0.7, `${design} edge ${m.edgeLiftMm} mm`);
+    if (design === "menicon") {
+      assert.ok(m.centreTltUm >= 8 && m.centreTltUm <= 12,
+        `menicon apical clearance ≈10 µm, got ${m.centreTltUm}`);
+    }
+  }
+});
+
+test("legacy saved sets still resolve to a design", () => {
+  assert.strictEqual(app.legacyDesign({ mode: "dk4", refK: "42.50" }), "dk4");
+  assert.strictEqual(app.legacyDesign({ mode: "rgp", rgpBc: "7.94" }), "rgp");
+  assert.strictEqual(app.legacyDesign({ design: "crt", mode: "dk4" }), "crt");
+  assert.strictEqual(app.legacyDesign({}), "dk4");
+});

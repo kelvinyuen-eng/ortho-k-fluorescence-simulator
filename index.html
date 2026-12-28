@@ -16,7 +16,10 @@
   <p class="caveat"><strong>Educational tool, not a medical device.</strong> The lens geometry is a
   reverse-geometry <em>approximation</em> for every design: manufacturers do not publish zone radii or
   sagittal depths, so each design's order parameters are mapped onto model zones with documented
-  assumptions. Simulated tear-layer thickness is an estimate for learning and pre-fitting discussion,
+  assumptions. The alignment/landing baseline is solved from the demo cornea shape (K, eccentricity,
+  diameter) to an alignment “kiss”, with the fitter's deviations (Ref-K step, alignment offset,
+  RZD/LZA, e-value) added on top — a real lab designs from topography, not this conic model.
+  Simulated tear-layer thickness is an estimate for learning and pre-fitting discussion,
   never a substitute for on-eye fluorescein assessment and topography.</p>
 </header>
 
@@ -104,8 +107,9 @@
       <p class="hint">Three Factor Fitting: flat K, target, HVID. Diameter = HVID − 1.0 mm (standard
       10.6 mm; available 9.8–11.6). Target = spherical equivalent + 0.75 D overcorrection; lens power
       fixed +0.50 D; target over-refraction +0.50 D. Five curves (BOZ 6.2 / reverse 0.5 / alignment 1
-      0.7 / alignment 2 0.5 / peripheral 0.5 mm at 10.6 OAD); alignment 1 = flat K, alignment 2 =
-      alignment 1 − 1.50 D; toric version has a toric alignment 2. Alignment offset step size is an
+      0.7 / alignment 2 0.5 / peripheral 0.5 mm at 10.6 OAD); alignment 2 = alignment 1 − 1.50 D,
+      with the alignment baseline solved from corneal shape in this model; toric version has a toric
+      alignment 2. Alignment offset step size is an
       assumption — the guide states none. Materials (certification material, not the fitting guide):
       Emerald Oprifocon A Dk 85, MAX Tisilfocon A Dk 180.</p>
     </div>

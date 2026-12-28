@@ -13,7 +13,9 @@
  * DreamLens, Menicon Bloom Night / Z Night, and a generic custom design).
  * Manufacturers do not publish zone radii/sags, so each design's order
  * parameters are mapped onto spherical/linear zones with documented offsets
- * and sag shifts — see the builder functions and README design table.
+ * and sag shifts. Alignment/landing baselines are solved from the demo
+ * cornea shape to an alignment kiss, with fitter deviations added on top
+ * (see solveAlignmentPower) — see the builder functions and README.
  * Lens (RGP): spherical base curve + flattened peripheral curve.
  *
  * The lens is seated so the minimum tear-layer thickness (TLT) is ~3 µm
@@ -180,30 +182,118 @@ function buildZones(specs) {
   return zones;
 }
 
+/*
+ * Alignment-baseline calibration.
+ *
+ * A fixed dioptric offset for the alignment curve (the original model used
+ * Ref-K − 1.25 D) only matches the peripheral cornea near the eccentricity /
+ * diameter it was tuned at: at high e, steep K or large diameter the
+ * peripheral cornea flattens far more, the fixed alignment sphere is much
+ * steeper than the cornea it lands on, and the rigid lens perches on the
+ * alignment zone and vaults the centre (deep pooling everywhere for a
+ * guide-conformant order). The fixed reverse curve has the same flaw at the
+ * reverse/alignment junction.
+ *
+ * Instead, for dK-4 / Euclid / Contex / DreamLens the alignment baseline
+ * power is SOLVED from the demo cornea shape (K, e, diameter, and the base
+ * zone set by the target): bisection for the alignment power whose raw
+ * clearance at the outer alignment radius, along the flat meridian, is
+ * ALIGN_KISS_UM above the central raw clearance — an alignment "kiss" once
+ * seated. The reverse curve is tied to the solved alignment power by each
+ * design's original offset, so the junction sag tracks the landing instead
+ * of perching. The fitter's deviation is then added on top (Ref-K − flat K
+ * for dK-4, alignment offset for Euclid/DreamLens, design-code K − flat K
+ * and the e-value sag shift for Contex), preserving adjustment directions:
+ * steepening tightens, loosening loosens.
+ *
+ * Still an approximation: manufacturers do not publish zone radii/sags, and
+ * a real lab designs from topography, not from this conic demo cornea.
+ */
+var ALIGN_KISS_UM = 9; // raw clearance at outer alignment radius vs centre
+
 /**
- * Build the ortho-k lens approximation from order parameters.
+ * Solve alignment power A (D) so raw clearance at rOut along the flat
+ * meridian equals ALIGN_KISS_UM. makeZones(A) must return zones whose sag
+ * at rOut increases monotonically with A (steeper alignment/reverse =
+ * more sag = less clearance), which holds for all builders below.
+ */
+function solveAlignmentPower(cornea, makeZones, rOut) {
+  var axisRad = (cornea.axis * Math.PI) / 180;
+  var cornealSag = corneaSag(rOut, axisRad, cornea);
+  function clearanceUm(a) {
+    return (cornealSag - zonesSag(rOut, makeZones(a))) * 1000;
+  }
+  var lo = cornea.flatK - 20, hi = cornea.flatK + 15;
+  for (var i = 0; i < 45; i++) {
+    var mid = (lo + hi) / 2;
+    if (clearanceUm(mid) > ALIGN_KISS_UM) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * Same calibration for sag-parameterised designs (CRT, Menicon): solve a
+ * baseline sag shift S (mm, ramped across the reverse zone, constant over
+ * the landing zone) so the MINIMUM raw clearance over the landing zone
+ * (rIn..rOut, flat meridian) is ALIGN_KISS_UM for the design's baseline
+ * parameter set. Minimum, not outer point: a tangent landing's clearance
+ * dips mid-zone, and solving at the outer radius alone leaves that dip
+ * perching and vaulting the centre. The fitter's sag deviations
+ * (RZD/LZA steps) are added on top of S.
+ */
+function solveBaselineSagShift(cornea, makeZones, rIn, rOut) {
+  var axisRad = (cornea.axis * Math.PI) / 180;
+  function minClearanceUm(s) {
+    var zones = makeZones(s), min = Infinity;
+    for (var r = rIn; r <= rOut + 1e-9; r += 0.05) {
+      var c = (corneaSag(r, axisRad, cornea) - zonesSag(r, zones)) * 1000;
+      if (c < min) min = c;
+    }
+    return min;
+  }
+  var lo = -0.4, hi = 0.4;
+  for (var i = 0; i < 45; i++) {
+    var mid = (lo + hi) / 2;
+    if (minClearanceUm(mid) > ALIGN_KISS_UM) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * Build the dK-4 lens approximation from order parameters.
  * Zone powers (documented assumptions, not manufacturer data):
  *  - base optic zone: Ref-K + target − Jessen (flatter than cornea)
- *  - reverse zone:    Ref-K + 1.00 D (steeper than cornea, tear reservoir)
- *  - alignment zone:  Ref-K − 1.25 D (matches eccentric peripheral cornea)
+ *  - alignment zone:  baseline solved from corneal shape (see above),
+ *                     plus (Ref-K − flat K) so a steeper Ref-K tightens
+ *                     and the guide's one-step-looser Ref-K loosens
+ *  - reverse zone:    alignment + 2.25 D (the original model's
+ *                     reverse−alignment relationship, now tracking the
+ *                     solved baseline instead of a fixed Ref-K offset)
  *  - peripheral zone: alignment − 7.00 D (edge lift)
  * CVA shifts the base optic zone sag by ∓10 µm (central volume), EV shifts the
  * peripheral zone by ±10 µm (edge elevation).
  */
-function buildOrthoKLens(p) {
+function buildOrthoKLens(p, cornea) {
   var radius = p.oad / 2;
   var bcD = p.refK + p.target - p.jessen;
-  var zones = buildZones([
-    { to: 3.0, powerD: bcD },
-    { to: 3.9, powerD: p.refK + 1.0 },
-    { to: Math.max(4.0, radius - 0.4), powerD: p.refK - 1.25 },
-    { to: radius, powerD: p.refK - 8.25 }
-  ]);
+  var alignTo = Math.max(4.0, radius - 0.4);
+  function zonesFor(alignD) {
+    return buildZones([
+      { to: 3.0, powerD: bcD },
+      { to: 3.9, powerD: alignD + 2.25 },
+      { to: alignTo, powerD: alignD },
+      { to: radius, powerD: alignD - 7.0 }
+    ]);
+  }
+  var alignD = cornea
+    ? solveAlignmentPower(cornea, zonesFor, alignTo) + (p.refK - cornea.flatK)
+    : p.refK - 1.25; // no cornea supplied (legacy direct call): old offset
+  var zones = zonesFor(alignD);
   // CVA: +10 µm central volume = base optic zone vaulted 10 µm further from
   // cornea (sag offset reduced); EV: +10 µm raises the edge similarly.
   zones[0].offset -= p.cva / 1000;
   zones[zones.length - 1].offset -= p.ev / 1000;
-  return { radius: radius, zones: zones, bcD: bcD };
+  return { radius: radius, zones: zones, bcD: bcD, alignD: alignD };
 }
 
 function buildRgpLens(p) {
@@ -221,32 +311,43 @@ function buildRgpLens(p) {
  * not publish zone radii/sags. Published parameter systems, diameter rules
  * and adjustment directions are encoded; zone powers/widths marked
  * "assumption" are modelling choices calibrated only for plausibility.
- * Common assumption unless stated: reverse zone power = flat K + 1.00 D,
- * peripheral curve = alignment − 7.00 D (as in the dK-4 model).
+ * Common assumptions unless stated: peripheral curve = alignment − 7.00 D
+ * (as in the dK-4 model); Euclid/Contex/DreamLens alignment baselines are
+ * solved from corneal shape like dK-4 (see solveAlignmentPower), with the
+ * reverse curve tied to the solved alignment power by the design's
+ * original reverse−alignment offset.
  */
 
 /**
  * Paragon CRT: ordered by BC (mm), return zone depth RZD (µm) and landing
  * zone angle LZA (°). Optic zone 6.0 mm and return zone 1.0 mm wide are
  * fixed; the landing zone is tangent (modelled as a linear segment with
- * slope tan(LZA)). Deeper RZD = more sag: mapped as a sag shift ramping
- * across the return zone to (RZD − 550) µm at the landing zone, so one
- * 25 µm RZD step = 25 µm more sag/vault. Steeper LZA adds ≈15 µm sag per
- * degree (ramped across the landing zone) and narrows edge lift via the
- * steeper tangent slope. Dual Axis: second RZD/LZA pair for the steep
- * meridian (pair 1 = flat meridian; assignment is an assumption), rendered
- * as a toric periphery.
+ * slope tan(LZA)). The baseline sag is calibrated to the cornea (see
+ * solveBaselineSagShift): RZD 550 / LZA 33 is solved to an alignment kiss
+ * at the outer landing radius for this cornea/diameter/BC, so changing BC
+ * alone does not change the fit (per the CRT guide, BC is only adjusted
+ * for refraction over lens). Deeper RZD = more sag on top of that
+ * baseline: one 25 µm RZD step = 25 µm more sag/vault. Steeper LZA adds
+ * ≈15 µm sag per degree (ramped across the landing zone) and narrows edge
+ * lift via the steeper tangent slope. Dual Axis: second RZD/LZA pair for
+ * the steep meridian (pair 1 = flat meridian; assignment is an
+ * assumption), rendered as a toric periphery.
  */
 function crtZones(p, cornea, rzd, lza) {
   var radius = p.crtDia / 2;
   var rzdShift = (rzd - 550) / 1000;          // mm of extra sag vs 550 µm baseline
   var lzaShift = ((lza - 33) * 15) / 1000;    // ≈15 µm sag per degree vs 33°
-  return buildZones([
-    { to: 3.0, R: p.crtBc },
-    { to: 4.0, powerD: cornea.flatK + 1.0, shiftStart: 0, shiftEnd: rzdShift },
-    { to: radius, slope: Math.tan((lza * Math.PI) / 180) * 0.97, // 0.95 calibration: assumption
-      shiftStart: rzdShift, shiftEnd: rzdShift + lzaShift }
-  ]);
+  function zonesWith(baseShift, rShift, lShift, angle) {
+    return buildZones([
+      { to: 3.0, R: p.crtBc },
+      { to: 4.0, powerD: cornea.flatK + 1.0, shiftStart: 0, shiftEnd: baseShift + rShift },
+      { to: radius, slope: Math.tan((angle * Math.PI) / 180) * 0.97, // calibration factor: assumption
+        shiftStart: baseShift + rShift, shiftEnd: baseShift + rShift + lShift }
+    ]);
+  }
+  var baseShift = solveBaselineSagShift(cornea,
+    function (s) { return zonesWith(s, 0, 0, 33); }, 4.0, Math.max(4.1, radius - 0.4));
+  return zonesWith(baseShift, rzdShift, lzaShift, lza);
 }
 function buildCrtLens(p, cornea) {
   var radius = p.crtDia / 2;
@@ -263,28 +364,35 @@ function buildCrtLens(p, cornea) {
  * Euclid Emerald / MAX (Three Factor Fitting: flat K, target, HVID).
  * Five curves with guide zone widths at 10.6 mm OAD — BOZ 6.2, reverse 0.5,
  * alignment 1 0.7, alignment 2 0.5, peripheral 0.5 mm — scaled
- * proportionally for other diameters (assumption). Alignment 1 radius =
- * flat K, alignment 2 = alignment 1 − 1.50 D (Euclid certification
- * material); the fitter's alignment offset (D, step size an assumption —
- * guide states none) shifts both alignment curves. Base curve = flat K +
- * target − 0.75 Jessen (target already includes +0.75 overcorrection per
- * guide; formula is an assumption). Toric variant: alignment 2 toric,
- * modelled with the steep-meridian alignment steepened by the corneal
- * cylinder (amount is an assumption).
+ * proportionally for other diameters (assumption). Alignment 2 =
+ * alignment 1 − 1.50 D (Euclid certification material); the alignment 1
+ * baseline is solved from corneal shape (alignment kiss at the outer
+ * alignment-2 radius — certification material's "alignment 1 = flat K"
+ * perches and vaults the centre at high e / large diameter, like the old
+ * dK-4 fixed offset), and the fitter's alignment offset (D, step size an
+ * assumption — guide states none) shifts both alignment curves. Reverse
+ * curve = alignment 1 + 3.00 D (original reverse−alignment relationship).
+ * Base curve = flat K + target − 0.75 Jessen (target already includes
+ * +0.75 overcorrection per guide; formula is an assumption). Toric
+ * variant: alignment 2 toric, modelled with the steep-meridian alignment
+ * steepened by the corneal cylinder (amount is an assumption).
  */
 function euclidZones(p, cornea, alignExtraD) {
   var radius = p.euDia / 2;
   var scale = p.euDia / 10.6;
   var bcD = cornea.flatK + p.euTarget - 0.75;
-  var a1 = cornea.flatK + p.euAlign + alignExtraD;
-  var a2 = a1 - 1.50;
-  return buildZones([
-    { to: 3.1 * scale, powerD: bcD },
-    { to: 3.6 * scale, powerD: cornea.flatK + 3.0 },
-    { to: 4.3 * scale, powerD: a1 },
-    { to: 4.8 * scale, powerD: a2 },
-    { to: radius, powerD: a2 - 7.0 } // peripheral offset: assumption
-  ]);
+  function zonesFor(a1) {
+    var a2 = a1 - 1.50;
+    return buildZones([
+      { to: 3.1 * scale, powerD: bcD },
+      { to: 3.6 * scale, powerD: a1 + 3.0 },
+      { to: 4.3 * scale, powerD: a1 },
+      { to: 4.8 * scale, powerD: a2 },
+      { to: radius, powerD: a2 - 7.0 } // peripheral offset: assumption
+    ]);
+  }
+  var a1 = solveAlignmentPower(cornea, zonesFor, 4.8 * scale) + p.euAlign + alignExtraD;
+  return zonesFor(a1);
 }
 function buildEuclidLens(p, cornea) {
   var bcD = cornea.flatK + p.euTarget - 0.75;
@@ -300,57 +408,78 @@ function buildEuclidLens(p, cornea) {
 /**
  * Contex OK E-System: design code flat K / target / e-value. Base curve =
  * flat K + target − 0.75 (Jessen; consistent with the literature example
- * 43.00/−2.00 → BC 40.25 D). Fit is adjusted by e-value: ±0.05 e ≈ 11 µm,
+ * 43.00/−2.00 → BC 40.25 D). Alignment baseline solved from corneal shape
+ * (like dK-4; reverse = alignment + 2.25 D, peripheral = alignment −
+ * 7.00 D), plus (design-code K − corneal flat K) so ordering a steeper K
+ * than the cornea tightens. Fit is adjusted by e-value: ±0.05 e ≈ 11 µm,
  * higher e loosens — mapped as a sag shift of −(e − corneal e) × 220 µm
- * ramping across reverse/alignment/peripheral zones, so a lens designed
- * for the cornea's own e is neutral. Aspheric periphery approximated by a
- * flat peripheral curve (assumption). Optic zone 6.0 mm standard.
+ * ramping across reverse/alignment/peripheral zones on top of the solved
+ * baseline, so a lens designed for the cornea's own e is neutral.
+ * Aspheric periphery approximated by a flat peripheral curve (assumption).
+ * Optic zone 6.0 mm standard.
  */
 function buildContexLens(p, cornea) {
   var radius = p.cxDia / 2;
   var bcD = p.cxK + p.cxTarget - 0.75;
   var eShift = -((p.cxE - cornea.ecc) * 220) / 1000; // mm; higher e = less sag = looser
   var ozR = p.cxOz / 2;
-  var zones = buildZones([
-    { to: ozR, powerD: bcD },
-    { to: ozR + 0.9, powerD: p.cxK + 1.0, shiftStart: 0, shiftEnd: eShift },
-    { to: Math.max(ozR + 1.0, radius - 0.4), powerD: p.cxK - 1.25,
-      shiftStart: eShift, shiftEnd: eShift },
-    { to: radius, powerD: p.cxK - 8.25, shiftStart: eShift, shiftEnd: eShift }
-  ]);
-  return { radius: radius, zones: zones, bcD: bcD };
+  var alignTo = Math.max(ozR + 1.0, radius - 0.4);
+  function zonesFor(alignD, shift) {
+    return buildZones([
+      { to: ozR, powerD: bcD },
+      { to: ozR + 0.9, powerD: alignD + 2.25, shiftStart: 0, shiftEnd: shift },
+      { to: alignTo, powerD: alignD, shiftStart: shift, shiftEnd: shift },
+      { to: radius, powerD: alignD - 7.0, shiftStart: shift, shiftEnd: shift }
+    ]);
+  }
+  var alignD = solveAlignmentPower(cornea, function (a) { return zonesFor(a, 0); }, alignTo)
+    + (p.cxK - cornea.flatK);
+  var zones = zonesFor(alignD, eShift);
+  return { radius: radius, zones: zones, bcD: bcD, alignD: alignD };
 }
 
 /**
  * DreamLens: topography-designed five-curve lens. Modelled like the other
- * five-curve designs: base = flat K + target − 0.75 Jessen, reverse =
- * flat K + 1.00, alignment = flat K + alignment offset (adjusted in
- * ≥0.50 D steps for high/low riding), alignment 2 = alignment − 1.00 D,
- * peripheral = alignment 2 − 7.00 D (widths/powers are assumptions).
+ * five-curve designs: base = flat K + target − 0.75 Jessen, alignment 1
+ * baseline solved from corneal shape (alignment kiss at the outer
+ * alignment-2 radius, like dK-4/Euclid) plus the fitter's alignment
+ * offset (adjusted in ≥0.50 D steps for high/low riding), alignment 2 =
+ * alignment 1 − 1.00 D, reverse = alignment 1 + 1.00 D (original
+ * reverse−alignment relationship), peripheral = alignment 2 − 7.00 D
+ * (widths/powers are assumptions).
  */
 function buildDreamLens(p, cornea) {
   var radius = p.dlDia / 2;
   var bcD = cornea.flatK + p.dlTarget - 0.75;
   var ozR = p.dlOz / 2;
-  var a1 = cornea.flatK + p.dlAlign;
-  var a2 = a1 - 1.0;
-  var zones = buildZones([
-    { to: ozR, powerD: bcD },
-    { to: ozR + 0.5, powerD: cornea.flatK + 1.0 },
-    { to: Math.max(ozR + 0.6, radius - 1.0), powerD: a1 },
-    { to: Math.max(ozR + 0.7, radius - 0.5), powerD: a2 },
-    { to: radius, powerD: a2 - 7.0 }
-  ]);
-  return { radius: radius, zones: zones, bcD: bcD };
+  var a1To = Math.max(ozR + 0.6, radius - 1.0);
+  var a2To = Math.max(ozR + 0.7, radius - 0.5);
+  function zonesFor(a1) {
+    var a2 = a1 - 1.0;
+    return buildZones([
+      { to: ozR, powerD: bcD },
+      { to: ozR + 0.5, powerD: a1 + 1.0 },
+      { to: a1To, powerD: a1 },
+      { to: a2To, powerD: a2 },
+      { to: radius, powerD: a2 - 7.0 }
+    ]);
+  }
+  var a1 = solveAlignmentPower(cornea, zonesFor, a2To) + p.dlAlign;
+  return { radius: radius, zones: zonesFor(a1), bcD: bcD, alignD: a1 };
 }
 
 /**
  * Menicon Bloom Night / Z Night: tangential periphery calculated from
  * topography by Easyfit. Modelled as base (6.0 mm optic zone) + reverse
  * zone + linear tangential landing whose slope follows the corneal slope
- * at the landing radius, reduced 8% for edge lift (assumption). Seated to
- * ≈10 µm apical clearance. Compression factor (Jessen) adjustable
- * 0.50–1.50 D, default 0.75.
+ * at the landing radius, reduced for edge lift (×0.87, assumption). The
+ * baseline sag is calibrated to the cornea (see solveBaselineSagShift):
+ * landing kiss at the outer landing radius, seated to ≈10 µm apical
+ * clearance, so changing the compression factor (Jessen, adjustable
+ * 0.50–1.50 D, default 0.75) maintains apical clearance rather than
+ * tightening/loosening the fit — as the Bloom Night spline is described
+ * as doing. Without the calibration the fixed reverse curve perches at
+ * high e and vaults the centre well past 10 µm.
  */
 function buildMeniconLens(p, cornea) {
   var radius = p.mnDia / 2;
@@ -360,12 +489,15 @@ function buildMeniconLens(p, cornea) {
   var q = 1 - cornea.ecc * cornea.ecc;
   var denom = Math.sqrt(Math.max(0.05, 1 - (q * landR * landR) / (R * R)));
   var cornealSlope = (landR / R) / denom; // d(sag)/dr of conic, approx.
-  var zones = buildZones([
-    { to: 3.0, powerD: bcD },
-    { to: 3.9, powerD: cornea.flatK + 1.0 },
-    { to: radius, slope: cornealSlope * 0.87 }
-  ]);
-  return { radius: radius, zones: zones, bcD: bcD, seatUm: 10 };
+  function zonesWith(baseShift) {
+    return buildZones([
+      { to: 3.0, powerD: bcD },
+      { to: 3.9, powerD: cornea.flatK + 1.0, shiftStart: 0, shiftEnd: baseShift },
+      { to: radius, slope: cornealSlope * 0.87, shiftStart: baseShift, shiftEnd: baseShift }
+    ]);
+  }
+  var baseShift = solveBaselineSagShift(cornea, zonesWith, 3.9, landR);
+  return { radius: radius, zones: zonesWith(baseShift), bcD: bcD, seatUm: 10 };
 }
 
 /**
@@ -397,7 +529,7 @@ function buildLens(p, cornea) {
     case "menicon": return buildMeniconLens(p, cornea);
     case "generic": return buildGenericLens(p);
     case "rgp": return buildRgpLens(p);
-    default: return buildOrthoKLens(p); // dk4
+    default: return buildOrthoKLens(p, cornea); // dk4
   }
 }
 
@@ -955,10 +1087,13 @@ function collectState() {
   });
   return s;
 }
+/* Legacy sets saved {mode: "dk4"|"rgp", ...} with no design field. */
+function legacyDesign(s) {
+  return (s && s.design) || (s && s.mode === "rgp" ? "rgp" : "dk4");
+}
 function applyState(s) {
   if (!s) return;
-  // Legacy sets saved {mode: "dk4"|"rgp", ...} with no design field.
-  var design = s.design || (s.mode === "rgp" ? "rgp" : "dk4");
+  var design = legacyDesign(s);
   setDesign(DESIGNS.indexOf(design) >= 0 ? design : "dk4");
   Object.keys(s).forEach(function (id) {
     if (id === "design" || id === "mode") return;
@@ -1060,6 +1195,7 @@ if (typeof module !== "undefined" && module.exports) {
     buildGenericLens: buildGenericLens, buildRgpLens: buildRgpLens,
     buildLens: buildLens,
     makeTltField: makeTltField, profileMetrics: profileMetrics,
-    assess: assess, powerOutputs: powerOutputs
+    assess: assess, powerOutputs: powerOutputs, legacyDesign: legacyDesign,
+    solveAlignmentPower: solveAlignmentPower
   };
 }
