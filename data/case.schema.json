@@ -5,7 +5,7 @@
   "description": "One eye, one lens fitting attempt. NO patient identifiers: no names, dates of birth, exact visit dates, patient/clinic IDs, or practitioner/clinic names. additionalProperties is false throughout so identifier-like fields cannot be added.",
   "properties": {
     "ageBand": {
-      "description": "Age band only \u2014 never exact age or date of birth.",
+      "description": "Age band only — never exact age or date of birth.",
       "enum": [
         "5-9",
         "10-14",
@@ -134,6 +134,12 @@
           "minimum": 5,
           "type": "number"
         },
+        "alignmentCurveSteepMm": {
+          "description": "Generic design alignment curve radius, steep meridian (toric periphery); omit for spherical.",
+          "maximum": 12,
+          "minimum": 5,
+          "type": "number"
+        },
         "alignmentOffsetD": {
           "description": "Alignment curve offset from flat K in dioptres (Euclid/DreamLens adjustments); positive = steeper/tighter.",
           "maximum": 3,
@@ -198,7 +204,9 @@
             "contex-ok-e",
             "dreamlens",
             "menicon-bloom-night",
+            "menicon-bloom-night-toric",
             "menicon-z-night",
+            "menicon-z-night-toric",
             "generic",
             "rgp",
             "other"
@@ -304,6 +312,12 @@
         "targetSphereD": {
           "maximum": 2,
           "minimum": -12,
+          "type": "number"
+        },
+        "toricityUm": {
+          "description": "Second-meridian toricity as an elevation/sag difference in µm: Euclid Toric toricity built for (guide criterion >30 µm at 8 mm chord), or Menicon toric tangential sag differential at the landing radius.",
+          "maximum": 300,
+          "minimum": 0,
           "type": "number"
         }
       },
@@ -411,7 +425,7 @@
           ]
         },
         "followUpWeeks": {
-          "description": "Relative timing only \u2014 never calendar dates.",
+          "description": "Relative timing only — never calendar dates.",
           "maximum": 520,
           "minimum": 0,
           "type": "number"

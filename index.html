@@ -45,7 +45,7 @@
         <option value="euclid">Euclid Emerald / MAX / Toric</option>
         <option value="contex">Contex OK E-System</option>
         <option value="dreamlens">DreamLens</option>
-        <option value="menicon">Menicon Bloom Night / Z Night</option>
+        <option value="menicon">Menicon Bloom Night / Z Night (+ Toric)</option>
         <option value="generic">Generic custom (direct zone radii)</option>
         <option value="rgp">RGP (spherical)</option>
       </select>
@@ -67,10 +67,27 @@
           <select id="ev"><option value="-10">−10 µm</option><option value="0" selected>Std</option><option value="10">+10 µm</option></select>
         </label>
       </div>
+      <div class="grid" id="dk4ToricInputs" hidden>
+        <label>Asymmetricity (toric)
+          <select id="dk4Band">
+            <option value="auto" selected>Auto (from est. 7 mm PD)</option>
+            <option value="spherical">Spherical (no differential)</option>
+            <option value="A1">A1 (PD &lt;2.00 D)</option>
+            <option value="A2">A2 (PD &lt;2.50 D)</option>
+            <option value="A3">A3 (PD &lt;3.00 D)</option>
+            <option value="A4">A4 (PD &lt;3.50 D)</option>
+            <option value="A5">A5 (PD &lt;4.00 D)</option>
+          </select>
+        </label>
+        <label>Cylinder target (DC)<input type="number" id="dk4CylTarget" step="0.25" min="-6" max="0" value="-1.00"></label>
+      </div>
       <p class="hint">Guide advice: select Ref-K from the flattest K / flattest Sim-K, and try one step
       <em>looser</em> in Ref-K to avoid a tight fit even when the pattern looks optimal.
       Materials per guide: Boston XO (Dk/t 100) or Boston XO2 (Dk/t 146), centre thickness 0.20/0.22 mm.
-      Toric asymmetricity is assessed by band (see checks), not rendered.</p>
+      Toric variant: asymmetricity band from the 7 mm-zone power difference (spherical ≤1.50 D,
+      A1 &lt;2.00 … A5 &lt;4.00 D; effect to −4.00 DC) is rendered as a steep-meridian sag
+      differential (band midpoint → conic sag difference; modelling assumption — manufacturer
+      geometry is unpublished). Diagnostic marks should sit on the steepest meridian.</p>
     </div>
 
     <div id="crtInputs" hidden>
@@ -104,12 +121,18 @@
         <label>OAD (mm)<input type="number" id="euDia" step="0.1" min="9.8" max="11.6" value="10.6"></label>
         <label>Alignment offset (D)<input type="number" id="euAlign" step="0.25" min="-2" max="2" value="0"></label>
       </div>
+      <div class="grid" id="euToricInputs" hidden>
+        <label>Toricity built for (µm, blank = auto)<input type="number" id="euToricityUm" step="5" min="0" max="150" value=""></label>
+      </div>
       <p class="hint">Three Factor Fitting: flat K, target, HVID. Diameter = HVID − 1.0 mm (standard
       10.6 mm; available 9.8–11.6). Target = spherical equivalent + 0.75 D overcorrection; lens power
       fixed +0.50 D; target over-refraction +0.50 D. Five curves (BOZ 6.2 / reverse 0.5 / alignment 1
       0.7 / alignment 2 0.5 / peripheral 0.5 mm at 10.6 OAD); alignment 2 = alignment 1 − 1.50 D,
       with the alignment baseline solved from corneal shape in this model; toric version has a toric
-      alignment 2. Alignment offset step size is an
+      alignment 2 — set the toricity (elevation difference, µm) the lens is built for, blank for
+      auto (= estimated corneal elevation difference at the 8 mm chord; guide toric criterion
+      &gt;30 µm), rendered as a steep-meridian sag differential across alignment 2 (assumption).
+      Alignment offset step size is an
       assumption — the guide states none. Materials (certification material, not the fitting guide):
       Emerald Oprifocon A Dk 85, MAX Tisilfocon A Dk 180.</p>
     </div>
@@ -126,7 +149,9 @@
       </div>
       <p class="hint">Design code flat K / target / e-value, e.g. 43.00/−5.00 (0.50e). Diameter
       10.0–10.6 mm centres best; optic zone 6.0 mm standard (6.5/7.0 for larger pupils). Tight lens →
-      raise e (+0.05 loosens ≈11 µm); loose lens → lower e. Aspheric periphery approximated.</p>
+      raise e (+0.05 loosens ≈11 µm); loose lens → lower e. Aspheric periphery approximated.
+      Spherical only here — our sources give no standard second-meridian (toric) parameter system
+      for this design.</p>
     </div>
 
     <div id="dreamlensInputs" hidden>
@@ -138,7 +163,9 @@
       </div>
       <p class="hint">Topography-designed five-curve lens; diameters commonly 10.0 / 10.5 / 10.9 mm
       (custom sizes reported), optic zone 5.0–6.2 mm, Jessen +0.75 D. High/low riding is corrected
-      through the alignment zone in changes of at least 0.50 D. Zone geometry is an approximation.</p>
+      through the alignment zone in changes of at least 0.50 D. Zone geometry is an approximation.
+      Spherical only here — our sources give no standard second-meridian (toric) parameter system
+      for this design.</p>
     </div>
 
     <div id="meniconInputs" hidden>
@@ -146,17 +173,24 @@
         <label>Variant
           <select id="mnVariant">
             <option value="bloom-night" selected>Bloom Night</option>
+            <option value="bloom-night-toric">Bloom Night Toric</option>
             <option value="z-night">Z Night</option>
+            <option value="z-night-toric">Z Night Toric</option>
           </select>
         </label>
         <label>Diameter (mm)<input type="number" id="mnDia" step="0.1" min="9.8" max="11.6" value="10.6"></label>
         <label>Target (D)<input type="number" id="mnTarget" step="0.25" max="0" value="-4.00"></label>
         <label>Compression factor (D)<input type="number" id="mnCompression" step="0.25" min="0.5" max="1.5" value="0.75"></label>
       </div>
+      <div class="grid" id="mnToricInputs" hidden>
+        <label>Toric sag differential (µm, blank = auto)<input type="number" id="mnToricUm" step="5" min="0" max="300" value=""></label>
+      </div>
       <p class="hint">Tangential periphery calculated from topography (Easyfit); diameter from corneal
       diameter (HVID − 0.9 mm assumed; 10.6 mm commonly reported), optic zone 6.0 mm, ≈10 µm apical
       clearance. Bloom Night: myopia to −4.00 D, CE-approved for myopia management; material Menicon Z
-      Dk 163; toric variant for higher corneal astigmatism.</p>
+      Dk 163; toric variants for higher corneal astigmatism — set the steep-meridian sag
+      differential (µm, blank for auto = estimated corneal sag difference at the landing radius),
+      rendered as a sag shift over the tangential landing (assumption).</p>
     </div>
 
     <div id="genericInputs" hidden>
@@ -164,6 +198,7 @@
         <label>Base curve radius (mm)<input type="number" id="gnBcR" step="0.01" min="6" max="11" value="8.94"></label>
         <label>Reverse radius (mm)<input type="number" id="gnRevR" step="0.01" min="5.5" max="10" value="7.76"></label>
         <label>Alignment radius (mm)<input type="number" id="gnAlignR" step="0.01" min="6" max="11" value="8.18"></label>
+        <label>Alignment radius, steep meridian (mm, 0 = spherical)<input type="number" id="gnAlignR2" step="0.01" min="0" max="11" value="0"></label>
         <label>Peripheral radius (mm)<input type="number" id="gnPerR" step="0.01" min="6" max="14" value="9.85"></label>
         <label>Optic zone Ø (mm)<input type="number" id="gnBoz" step="0.1" min="4" max="8" value="6.0"></label>
         <label>Reverse width (mm)<input type="number" id="gnRevW" step="0.1" min="0.2" max="2" value="0.9"></label>
@@ -173,7 +208,8 @@
         <label>Jessen factor (D)<input type="number" id="gnJessen" step="0.25" min="0" max="1.5" value="0.75"></label>
       </div>
       <p class="hint">Direct zone radii/widths for any other design (GOV, WAVE, Alpha, DRL, …).
-      Peripheral zone takes the remaining width. This is the design contributors can calibrate
+      Peripheral zone takes the remaining width. Optional steep-meridian alignment radius renders
+      a toric periphery (other zones shared). This is the design contributors can calibrate
       against contributed cases.</p>
     </div>
 

@@ -67,10 +67,21 @@ python3 -m http.server 8000
   the alignment zone and vaulted the centre at high eccentricity, steep K
   or large diameter. Sag-step parameters are mapped literally where
   guides state them: CRT RZD 25 µm step = 25 µm sag, LZA ≈15 µm sag per
-  degree; Contex ±0.05 e ≈ 11 µm. Toric peripheries (CRT Dual Axis,
-  Euclid Toric) are rendered by interpolating sag between principal
-  meridians; dK-4 Toric asymmetricity is assessed by band only, not
-  rendered. Generic/RGP zones are exactly as entered.
+  degree; Contex ±0.05 e ≈ 11 µm. Toric designs carry second-meridian
+  parameters and are rendered as toric peripheries (sag interpolated
+  between principal meridians): CRT Dual Axis RZD2/LZA2; dK-4 Toric
+  asymmetricity band (band midpoint power difference converted to a
+  steep-meridian conic sag differential at the alignment radius —
+  assumption) plus cylinder target (assessed, guide effect to −4.00 DC);
+  Euclid Toric toricity in µm elevation difference (blank/auto =
+  estimated corneal elevation difference at the 8 mm chord), rendered as
+  that many µm of steep-meridian sag differential across alignment 2;
+  Menicon Bloom/Z Night Toric sag differential in µm (blank/auto =
+  estimated corneal sag difference at the landing radius), rendered as a
+  steep-meridian sag shift over the tangential landing; generic optional
+  steep-meridian alignment radius. Contex and DreamLens are spherical
+  only here — our sources give no standard toric parameter system for
+  them. Generic/RGP zones are otherwise exactly as entered.
 - The lens is seated so minimum tear-layer thickness ≈ 3 µm (touch point;
   ≈10 µm apical-clearance seating for Menicon); there is no lid force,
   tear-film dynamics, corneal biomechanics, or overnight moulding model.
@@ -113,13 +124,13 @@ here). The simulator encodes these rules:
 
 | Design | Ordered by | Diameter rule | Key published parameters | Model mapping (assumptions labelled) |
 | --- | --- | --- | --- | --- |
-| OCUVIQ dK-4 / dK-4 Toric | Ref-K, target, OAD, CVA/EV (Std/±10 µm) | OAD ≈ 95% HVID, ≤95% (10.0–11.6 mm) | Edge lift ≈0.4 mm; central bearing 3–4 mm; toric band by 7 mm-zone power difference | Base = Ref-K + target − Jessen; alignment baseline solved from corneal shape (kiss) + (Ref-K − flat K); reverse = alignment + 2.25 D; peripheral = alignment − 7.00 D (assumptions) |
+| OCUVIQ dK-4 / dK-4 Toric | Ref-K, target, OAD, CVA/EV (Std/±10 µm); toric: asymmetricity band (auto/spherical/A1–A5) + cylinder target | OAD ≈ 95% HVID, ≤95% (10.0–11.6 mm) | Edge lift ≈0.4 mm; central bearing 3–4 mm; toric band by 7 mm-zone power difference, effect to −4.00 DC, marks on steepest meridian | Base = Ref-K + target − Jessen; alignment baseline solved from corneal shape (kiss) + (Ref-K − flat K); reverse = alignment + 2.25 D; peripheral = alignment − 7.00 D; toric steep meridian += band-midpoint conic sag differential at alignment radius (assumptions) |
 | Paragon CRT / Dual Axis | BC (mm, 0.1 steps), RZD (µm, 25 µm steps), LZA (°, 1° steps) | HVID − 1.0 mm, nearest 0.5 (9.5–12.0 mm) | Optic zone 6.0 mm, return zone 1.0 mm, tangent landing; Jessen +0.50; ROL target +0.50 to +1.00 D; Dual Axis max RZD diff 200 µm / LZA diff 5° | Baseline sag solved from corneal shape at RZD 550/LZA 33 (BC change alone does not change fit); RZD deviation mapped as sag shift; landing = linear tangent slope tan(LZA)×0.97 (calibration assumption); LZA ≈15 µm sag/degree |
-| Euclid Emerald / MAX / Toric | Three Factor Fitting: flat K, target, HVID | HVID − 1.0 mm (standard 10.6; available 9.8–11.6) | Target = sph. equiv. + 0.75 D; lens power +0.50 D fixed; over-refraction target +0.50 D; zone widths BOZ 6.2 / reverse 0.5 / align 1 0.7 / align 2 0.5 / peripheral 0.5 mm; range myopia ≤5.00, cyl ≤1.50, K 39–47, age ≥6; toric if elevation diff >30 µm | Alignment 2 = −1.50 D from alignment 1 (certification material); alignment 1 baseline solved from corneal shape + fitter offset; reverse = alignment 1 + 3.00 D, peripheral = alignment 2 − 7.00 D, width scaling and alignment step size are assumptions; toric alignment 2 steepened by corneal cyl (assumption) |
-| Contex OK E-System | Design code flat K / target / e-value | 10.0–10.6 mm centres best | Optic zone 6.0 mm (6.5/7.0 options); ±0.05 e ≈ 11 µm loosen/tighten, higher e loosens; bearing 3–5 mm | Base = design K + target − 0.75; alignment baseline solved from corneal shape + (design K − flat K); e mapped as sag shift −(e − corneal e)×220 µm on top; aspheric periphery approximated (assumptions) |
-| DreamLens | Topography-designed; diameter, target, alignment offset | 10.0 / 10.5 / 10.9 mm common | Five curves; optic zone 5.0–6.2 mm; Jessen +0.75; alignment changes ≥0.50 D for high/low riding | Five-curve geometry like Euclid; alignment baseline solved from corneal shape + fitter offset; assumed widths/powers; sizing rule assumed |
-| Menicon Bloom Night / Z Night | Topography + Easyfit software; diameter, target, compression factor | From corneal diameter (HVID − 0.9 assumed; 10.6 common) | Tangential periphery; optic zone 6.0 mm; ≈10 µm apical clearance; Bloom Night myopia to −4.00 D; Menicon Z Dk 163 | Landing = linear tangent following corneal slope ×0.87 (assumption); baseline sag solved from corneal shape (landing kiss), seated to 10 µm apical clearance; compression change maintains clearance |
-| Generic custom | Direct zone radii (mm) + widths, diameter, target/Jessen | 95% HVID starting point (assumption) | — (escape hatch for GOV, WAVE, Alpha, DRL, …) | Zones exactly as entered; peripheral takes remaining width |
+| Euclid Emerald / MAX / Toric | Three Factor Fitting: flat K, target, HVID; toric: toricity µm (blank = auto) | HVID − 1.0 mm (standard 10.6; available 9.8–11.6) | Target = sph. equiv. + 0.75 D; lens power +0.50 D fixed; over-refraction target +0.50 D; zone widths BOZ 6.2 / reverse 0.5 / align 1 0.7 / align 2 0.5 / peripheral 0.5 mm; range myopia ≤5.00, cyl ≤1.50, K 39–47, age ≥6; toric if elevation diff >30 µm | Alignment 2 = −1.50 D from alignment 1 (certification material); alignment 1 baseline solved from corneal shape + fitter offset; reverse = alignment 1 + 3.00 D, peripheral = alignment 2 − 7.00 D, width scaling and alignment step size are assumptions; toric = toricity µm steep-meridian sag differential ramped across alignment 2 (assumption) |
+| Contex OK E-System | Design code flat K / target / e-value (spherical only here) | 10.0–10.6 mm centres best | Optic zone 6.0 mm (6.5/7.0 options); ±0.05 e ≈ 11 µm loosen/tighten, higher e loosens; bearing 3–5 mm | Base = design K + target − 0.75; alignment baseline solved from corneal shape + (design K − flat K); e mapped as sag shift −(e − corneal e)×220 µm on top; aspheric periphery approximated (assumptions) |
+| DreamLens | Topography-designed; diameter, target, alignment offset (spherical only here) | 10.0 / 10.5 / 10.9 mm common | Five curves; optic zone 5.0–6.2 mm; Jessen +0.75; alignment changes ≥0.50 D for high/low riding | Five-curve geometry like Euclid; alignment baseline solved from corneal shape + fitter offset; assumed widths/powers; sizing rule assumed |
+| Menicon Bloom Night / Z Night (+ Toric) | Topography + Easyfit software; diameter, target, compression factor; toric: sag differential µm (blank = auto) | From corneal diameter (HVID − 0.9 assumed; 10.6 common) | Tangential periphery; optic zone 6.0 mm; ≈10 µm apical clearance; Bloom Night myopia to −4.00 D; Menicon Z Dk 163; toric variants for higher corneal astigmatism | Landing = linear tangent following corneal slope ×0.87 (assumption); baseline sag solved from corneal shape (landing kiss), seated to 10 µm apical clearance; compression change maintains clearance; toric = differential µm steep-meridian sag shift over landing (assumption) |
+| Generic custom | Direct zone radii (mm) + widths, diameter, target/Jessen; optional steep-meridian alignment radius | 95% HVID starting point (assumption) | — (escape hatch for GOV, WAVE, Alpha, DRL, …) | Zones exactly as entered; peripheral takes remaining width; second alignment radius renders toric periphery |
 | RGP | Base curve + diameter | Well inside limbus | Tear-lens power calculation | Spherical BC + flattened peripheral curve |
 
 ### Sources

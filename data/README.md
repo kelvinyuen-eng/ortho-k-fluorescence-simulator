@@ -32,13 +32,16 @@ keep them purely clinical.
   (`|(S+I)/2 − (N+T)/2|` sampled 3.5 mm from centre) if you measured it.
 - `lens` — design (`dk4`, `dk4-toric`, `crt`, `crt-dual-axis`,
   `euclid-emerald`, `euclid-max`, `euclid-toric`, `contex-ok-e`, `dreamlens`,
-  `menicon-bloom-night`, `menicon-z-night`, `generic`, `rgp`, `other`) plus
+  `menicon-bloom-night`, `menicon-bloom-night-toric`, `menicon-z-night`,
+  `menicon-z-night-toric`, `generic`, `rgp`, `other`) plus
   the design's own parameters, all optional: Ref-K, target sphere/cylinder,
   asymmetricity band, CVA/EV (dK-4); base curve, `rzdUm`/`rzd2Um`,
   `lzaDeg`/`lza2Deg` (CRT/Dual Axis); `alignmentOffsetD` (Euclid/DreamLens);
-  `eValue` (Contex); `compressionFactorD` (Menicon); `jessenFactorD`,
-  `opticZoneMm`; generic zone radii/widths (`reverseCurveMm`,
-  `alignmentCurveMm`, `peripheralCurveMm`, `reverseZoneWidthMm`,
+  `toricityUm` (second-meridian toricity as elevation/sag difference:
+  Euclid Toric, Menicon toric); `eValue` (Contex); `compressionFactorD`
+  (Menicon); `jessenFactorD`, `opticZoneMm`; generic zone radii/widths
+  (`reverseCurveMm`, `alignmentCurveMm`, `alignmentCurveSteepMm` for a
+  toric periphery, `peripheralCurveMm`, `reverseZoneWidthMm`,
   `alignmentZoneWidthMm`); OAD, lens power, material, centre thickness,
   attempt number.
 - `observedPattern` — measured central bearing width, central pooling flag,

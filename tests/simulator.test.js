@@ -9,12 +9,13 @@ const app = require("../app.js");
 const cornea = { flatK: 42.5, steepK: 43.75, axis: 180, ecc: 0.5, hvid: 11.6, rxSph: -4, rxCyl: -1, vertex: 12 };
 const base = {
   dk4Variant: "dk4", refK: 42.5, target: -4, oad: 11.0, jessen: 0.75, cva: 0, ev: 0,
+  dk4Band: "auto", dk4CylTarget: -1,
   crtBc: 8.9, crtRzd: 550, crtLza: 33, crtDia: 10.5, crtTarget: -4, crtDual: false, crtRzd2: 600, crtLza2: 34,
-  euVariant: "emerald", euTarget: -4, euDia: 10.6, euAlign: 0,
+  euVariant: "emerald", euTarget: -4, euDia: 10.6, euAlign: 0, euToricityUm: null,
   cxK: 42.5, cxTarget: -4, cxE: 0.5, cxDia: 10.6, cxOz: 6,
   dlDia: 10.5, dlTarget: -4, dlAlign: 0, dlOz: 6,
-  mnVariant: "bloom-night", mnDia: 10.6, mnTarget: -4, mnCompression: 0.75,
-  gnBcR: 8.94, gnRevR: 7.76, gnAlignR: 8.18, gnPerR: 9.85, gnBoz: 6, gnRevW: 0.9,
+  mnVariant: "bloom-night", mnDia: 10.6, mnTarget: -4, mnCompression: 0.75, mnToricUm: null,
+  gnBcR: 8.94, gnRevR: 7.76, gnAlignR: 8.18, gnAlignR2: 0, gnPerR: 9.85, gnBoz: 6, gnRevW: 0.9,
   gnAlignW: 1.2, gnDia: 11.0, gnTarget: -4, gnJessen: 0.75,
   rgpBc: 7.94, rgpDia: 9.6, decX: 0, decY: 0
 };
@@ -147,8 +148,8 @@ test("case schema: example valid, identifiers rejected, design enum complete", (
   assert.ok(validate(schema, withLensId).length > 0, "nested identifier rejected");
   const designs = schema.properties.lens.properties.design.enum;
   for (const d of ["dk4", "dk4-toric", "crt", "crt-dual-axis", "euclid-emerald", "euclid-max",
-    "euclid-toric", "contex-ok-e", "dreamlens", "menicon-bloom-night", "menicon-z-night",
-    "generic", "rgp", "other"]) {
+    "euclid-toric", "contex-ok-e", "dreamlens", "menicon-bloom-night", "menicon-bloom-night-toric",
+    "menicon-z-night", "menicon-z-night-toric", "generic", "rgp", "other"]) {
     assert.ok(designs.includes(d), `design enum has ${d}`);
   }
   // A CRT case with design-specific fields validates
@@ -156,6 +157,22 @@ test("case schema: example valid, identifiers rejected, design enum complete", (
   crtCase.lens = { design: "crt-dual-axis", overallDiameterMm: 10.5, baseCurveMm: 8.9,
     rzdUm: 550, rzd2Um: 600, lzaDeg: 33, lza2Deg: 34, opticZoneMm: 6.0, material: "Paragon HDS 100" };
   assert.deepStrictEqual(validate(schema, crtCase), []);
+  // Toric second-meridian fields validate (dK-4 band/cyl, Euclid/Menicon
+  // toricity µm, generic steep alignment radius)
+  const toricCase = JSON.parse(JSON.stringify(example));
+  toricCase.lens = { design: "dk4-toric", overallDiameterMm: 11.0, refKD: 42.5,
+    asymmetricity: "A3", targetSphereD: -3.75, targetCylinderD: -2.5, cvaUm: 0, evUm: 0 };
+  assert.deepStrictEqual(validate(schema, toricCase), []);
+  const euCase = JSON.parse(JSON.stringify(example));
+  euCase.lens = { design: "euclid-toric", overallDiameterMm: 10.6, toricityUm: 69 };
+  assert.deepStrictEqual(validate(schema, euCase), []);
+  const mnCase = JSON.parse(JSON.stringify(example));
+  mnCase.lens = { design: "menicon-bloom-night-toric", overallDiameterMm: 10.6, toricityUm: 126 };
+  assert.deepStrictEqual(validate(schema, mnCase), []);
+  const gnCase = JSON.parse(JSON.stringify(example));
+  gnCase.lens = { design: "generic", overallDiameterMm: 11.0, alignmentCurveMm: 8.18,
+    alignmentCurveSteepMm: 7.90 };
+  assert.deepStrictEqual(validate(schema, gnCase), []);
 });
 
 /* --- Alignment-baseline calibration regression tests ---
@@ -178,6 +195,9 @@ test("Kelvin's dK-4 case: bull's-eye, not deep pooling", () => {
   assert.ok(m.centreTltUm <= 15, `centre TLT ${m.centreTltUm} µm`);
   assert.ok(m.centralBearingMm >= 2.5, `bearing ${m.centralBearingMm} mm`);
   assert.ok(m.edgeLiftMm >= 0.2 && m.edgeLiftMm <= 0.7, `edge lift ${m.edgeLiftMm} mm`);
+  // Spherical dK-4 unchanged by the toric work: centre 3 µm, bearing ≈3.76 mm
+  assert.ok(Math.abs(m.centreTltUm - 3) < 0.5, `centre TLT ${m.centreTltUm} µm ≈ 3`);
+  assert.ok(Math.abs(m.centralBearingMm - 3.76) < 0.1, `bearing ${m.centralBearingMm} mm ≈ 3.76`);
 });
 
 test("guide-conformant dK-4 sweep: K × e × target all bear centrally", () => {
@@ -257,4 +277,137 @@ test("legacy saved sets still resolve to a design", () => {
   assert.strictEqual(app.legacyDesign({ mode: "rgp", rgpBc: "7.94" }), "rgp");
   assert.strictEqual(app.legacyDesign({ design: "crt", mode: "dk4" }), "crt");
   assert.strictEqual(app.legacyDesign({}), "dk4");
+});
+
+/* --- Second-meridian (toric) parameters ---
+   Toric cornea: flat 42.50 / steep 45.00, e 0.55, HVID 11.6.
+   Est. 7 mm PD = 2.50 × (1 + 0.35×0.55) ≈ 2.98 D → band A3.
+   Alignment TLT compared at the outer alignment radius on the flat
+   meridian (axis 180: point (−r, 0)) vs steep meridian (0, r). */
+const toricCornea = { flatK: 42.5, steepK: 45.0, axis: 180, ecc: 0.55, hvid: 11.6, rxSph: -4, rxCyl: -2.5, vertex: 12 };
+function alignmentGap(design, extra, r) {
+  const { field } = metricsOn(design, toricCornea, extra);
+  return Math.abs(field.tltAt(0, r) - field.tltAt(-r, 0));
+}
+
+test("dK-4 Toric: matched band evens alignment TLT; band sag monotonic", () => {
+  assert.strictEqual(app.bandForPd7(app.estimatePd7(toricCornea)), "A3");
+  const dk = (extra) => Object.assign(
+    { dk4Variant: "dk4-toric", refK: 42.5, target: -4, oad: 11.0, jessen: 0.75, cva: 0, ev: 0,
+      dk4CylTarget: -2.5 }, extra);
+  const r = 11.0 / 2 - 0.4; // outer alignment radius
+  const sphericalGap = alignmentGap("dk4", dk({ dk4Band: "spherical" }), r);
+  const matchedGap = alignmentGap("dk4", dk({ dk4Band: "A3" }), r);
+  const autoGap = alignmentGap("dk4", dk({ dk4Band: "auto" }), r);
+  assert.ok(sphericalGap > 30, `spherical alignment gap ${sphericalGap} µm (steep pooling)`);
+  assert.ok(matchedGap < sphericalGap / 3,
+    `A3 gap ${matchedGap} µm much more even than spherical ${sphericalGap} µm`);
+  assert.ok(Math.abs(autoGap - matchedGap) < 1, "auto band = A3 for this cornea");
+  // Higher band = monotonically more steep-meridian sag; spherical = none
+  let prev = -Infinity;
+  for (const band of ["spherical", "A1", "A2", "A3", "A4", "A5"]) {
+    const { lens } = metricsOn("dk4", toricCornea, dk({ dk4Band: band }));
+    const steepSag = app.lensSag(r, lens, Math.PI / 2) * 1000;
+    assert.ok(steepSag > prev, `${band} steep sag ${steepSag} µm > previous ${prev}`);
+    prev = steepSag;
+    if (band === "spherical") {
+      assert.ok(Math.abs(app.lensSag(r, lens, Math.PI / 2) - app.lensSag(r, lens, Math.PI)) < 1e-9,
+        "spherical band: no meridional differential");
+    }
+  }
+  // Checks mention band match and cyl target range
+  const { p, lens, m } = metricsOn("dk4", toricCornea, dk({ dk4Band: "A3" }));
+  const titles = app.assess(p, toricCornea, lens, m).map((c) => c.title).join(" | ");
+  assert.ok(/Asymmetricity A3/.test(titles), "band check present");
+  assert.ok(/Cylinder target -2.50/.test(titles), "cyl target check present");
+});
+
+test("Euclid Toric: toricity input drives steep-meridian clearance", () => {
+  const est = app.sagDifferenceUm(toricCornea, 8);
+  assert.ok(est > 30, `est. elevation difference ${est} µm > guide 30 µm toric criterion`);
+  const eu = (t) => ({ euVariant: "toric", euTarget: -4, euDia: 10.6, euAlign: 0, euToricityUm: t });
+  const r = 4.8; // outer alignment-2 radius at 10.6 OAD
+  // Steep-meridian sag increases monotonically with toricity input
+  let prev = -Infinity;
+  for (const t of [0, 30, 60, 90]) {
+    const { lens } = metricsOn("euclid", toricCornea, eu(t));
+    const steepSag = app.lensSag(r, lens, Math.PI / 2) * 1000;
+    assert.ok(steepSag > prev, `toricity ${t} steep sag ${steepSag} µm > previous ${prev}`);
+    prev = steepSag;
+  }
+  // Toricity matching the estimate evens alignment TLT vs no toricity;
+  // auto (null) = estimated elevation difference
+  const gap0 = alignmentGap("euclid", eu(0), r);
+  const gapMatched = alignmentGap("euclid", eu(Math.round(est)), r);
+  const gapAuto = alignmentGap("euclid", eu(null), r);
+  assert.ok(gapMatched < gap0 / 2, `matched toricity gap ${gapMatched} µm < half of ${gap0} µm`);
+  assert.ok(Math.abs(gapAuto - gapMatched) < 2, "auto toricity ≈ estimated elevation difference");
+});
+
+test("Menicon Toric: differential drives steep-meridian landing clearance", () => {
+  const mn = (variant, t) => ({ mnVariant: variant, mnDia: 10.6, mnTarget: -4,
+    mnCompression: 0.75, mnToricUm: t });
+  const r = 10.6 / 2 - 0.4; // landing radius
+  let prev = -Infinity;
+  for (const t of [0, 50, 100, 150]) {
+    const { lens } = metricsOn("menicon", toricCornea, mn("bloom-night-toric", t));
+    const steepSag = app.lensSag(r, lens, Math.PI / 2) * 1000;
+    assert.ok(steepSag > prev, `differential ${t} steep sag ${steepSag} µm > previous ${prev}`);
+    prev = steepSag;
+  }
+  const gap0 = alignmentGap("menicon", mn("bloom-night-toric", 0), r);
+  const gapAuto = alignmentGap("menicon", mn("bloom-night-toric", null), r);
+  assert.ok(gapAuto < gap0 / 2, `auto differential gap ${gapAuto} µm < half of ${gap0} µm`);
+  // Z Night Toric renders toric too; spherical variants unchanged (no differential)
+  const zToric = metricsOn("menicon", toricCornea, mn("z-night-toric", null)).lens;
+  assert.ok(app.lensSag(r, zToric, Math.PI / 2) > app.lensSag(r, zToric, Math.PI),
+    "Z Night Toric steep meridian has more sag");
+  const spherical = metricsOn("menicon", toricCornea, mn("bloom-night", null)).lens;
+  assert.ok(Math.abs(app.lensSag(r, spherical, Math.PI / 2) - app.lensSag(r, spherical, Math.PI)) < 1e-9,
+    "spherical Bloom Night: no meridional differential");
+  // Apical clearance stays ≈10 µm with toric differential
+  const { m } = metricsOn("menicon", toricCornea, mn("bloom-night-toric", null));
+  assert.ok(m.centreTltUm >= 8 && m.centreTltUm <= 12, `apical clearance ${m.centreTltUm} µm ≈ 10`);
+});
+
+test("Generic: second-meridian alignment radius renders toric periphery", () => {
+  const r = 4.5; // within alignment zone (rev ends 3.9, align width 1.2 → 5.1)
+  const spherical = metrics("generic", { gnAlignR2: 0 }).lens;
+  assert.ok(Math.abs(app.lensSag(r, spherical, Math.PI / 2) - app.lensSag(r, spherical, Math.PI)) < 1e-9,
+    "gnAlignR2 = 0: spherical");
+  const toric = metricsOn("generic", toricCornea, { gnAlignR2: 7.90 }).lens;
+  assert.ok(app.lensSag(r, toric, Math.PI / 2) > app.lensSag(r, toric, Math.PI),
+    "steeper steep-meridian alignment radius = more steep-meridian sag");
+  const { p, lens, m } = metricsOn("generic", toricCornea, { gnAlignR2: 7.90 });
+  assert.ok(app.assess(p, toricCornea, lens, m).some((c) => /Toric periphery/.test(c.title)),
+    "generic toric check present");
+});
+
+test("legacy parameter objects without toric fields load with defaults", () => {
+  // Pre-toric saved sets have none of dk4Band/dk4CylTarget/euToricityUm/
+  // mnToricUm/gnAlignR2; builders must default them (auto/blank/spherical).
+  const legacy = Object.assign({}, base);
+  delete legacy.dk4Band; delete legacy.dk4CylTarget; delete legacy.euToricityUm;
+  delete legacy.mnToricUm; delete legacy.gnAlignR2;
+  const cases = [
+    ["dk4", { dk4Variant: "dk4-toric" }],
+    ["euclid", { euVariant: "toric" }],
+    ["menicon", { mnVariant: "bloom-night-toric" }],
+    ["menicon", { mnVariant: "z-night" }], // old variant value still valid
+    ["generic", {}]
+  ];
+  for (const [design, extra] of cases) {
+    const p = Object.assign({}, legacy, { design }, extra);
+    const lens = app.buildLens(p, toricCornea);
+    const field = app.makeTltField(toricCornea, lens, 0, 0);
+    const m = app.profileMetrics(field, lens, 0);
+    assert.ok(Number.isFinite(m.centreTltUm), `${design} ${JSON.stringify(extra)} centre finite`);
+    assert.ok(app.assess(p, toricCornea, lens, m).length >= 3, `${design} checks run`);
+    assert.ok(app.powerOutputs(p, toricCornea, lens).length >= 3, `${design} power outputs run`);
+  }
+  // Auto defaults resolve to the estimated values
+  assert.strictEqual(app.effectiveDk4Band({}, toricCornea), "A3");
+  assert.ok(Math.abs(app.effectiveEuclidToricityUm({}, toricCornea) -
+    app.sagDifferenceUm(toricCornea, 8)) < 1e-9);
+  assert.ok(app.effectiveMeniconToricUm({ mnDia: 10.6 }, toricCornea) > 0);
 });
