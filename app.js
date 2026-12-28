@@ -341,8 +341,8 @@ function tltColour(tlt) {
   // µm -> fluorescein-like colour: dark bearing -> green pooling -> pale deep.
   if (tlt == null) return null;
   var stops = [
-    [0, [8, 32, 16]], [8, [18, 70, 34]], [20, [22, 101, 52]],
-    [45, [34, 197, 94]], [80, [134, 239, 172]], [130, [220, 252, 231]]
+    [0, [4, 18, 12]], [8, [8, 38, 24]], [20, [12, 64, 36]],
+    [45, [20, 110, 58]], [80, [52, 150, 84]], [130, [120, 190, 130]]
   ];
   for (var i = 1; i < stops.length; i++) {
     if (tlt <= stops[i][0]) {

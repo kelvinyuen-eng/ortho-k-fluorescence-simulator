@@ -20,18 +20,20 @@ h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
 }
 main {
   max-width: 1400px; margin: 1rem auto; display: grid; gap: 1rem;
-  grid-template-columns: minmax(300px, 420px) minmax(320px, 560px) minmax(280px, 1fr);
+  grid-template-columns: minmax(0, 420px) minmax(0, 560px) minmax(0, 1fr);
   align-items: start;
 }
 @media (max-width: 1100px) { main { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
-.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1rem; }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
-label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 1rem; min-width: 0; overflow: hidden; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6rem; }
+label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--muted); min-width: 0; }
 input, select, button {
   background: var(--panel2); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.45rem 0.5rem; font-size: 0.95rem;
+  width: 100%; min-width: 0; max-width: 100%;
 }
+button, .tab { width: auto; }
 button { cursor: pointer; }
 button:hover, .fileBtn:hover { border-color: var(--accent); }
 .fileBtn {
@@ -47,10 +49,10 @@ button:hover, .fileBtn:hover { border-color: var(--accent); }
 canvas { width: 100%; height: auto; background: #020617; border-radius: 10px; display: block; }
 .legend { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.82rem; color: var(--muted); margin-top: 0.5rem; }
 .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin-right: 0.3rem; vertical-align: -2px; }
-.sw.bearing { background: #0b2a12; border: 1px solid var(--border); }
-.sw.thin { background: #166534; }
-.sw.pool { background: #22c55e; }
-.sw.deep { background: #bbf7d0; }
+.sw.bearing { background: #04120c; border: 1px solid var(--border); }
+.sw.thin { background: #0c4024; }
+.sw.pool { background: #146e3a; }
+.sw.deep { background: #78be82; }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 0.35rem 1rem; margin: 0; }
 dt { color: var(--muted); font-size: 0.9rem; }
 dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
