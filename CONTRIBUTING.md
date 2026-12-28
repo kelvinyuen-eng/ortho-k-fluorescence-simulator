@@ -36,9 +36,14 @@ When in doubt, leave it out — a case with fewer fields is still useful.
 
 - Complete baseline: refraction, flat/steep K with axis, eccentricity, HVID,
   pupil size if known.
-- Exact lens parameters as ordered (design, Ref-K, target, OAD, CVA, EV,
-  material) — including *failed* first lenses and what was changed. Negative
-  results calibrate the model as much as successes.
+- Exact lens parameters as ordered, in the design's own parameter system
+  (dK-4: Ref-K/target/OAD/CVA/EV; CRT: BC/RZD/LZA, Dual Axis pairs; Euclid:
+  target/OAD/alignment changes; Contex: design code with e-value; DreamLens:
+  diameter/optic zone/alignment; Menicon: diameter/compression factor;
+  generic: zone radii/widths) — including *failed* first lenses and what was
+  changed. Negative results calibrate the model as much as successes. Cases
+  for designs other than dK-4 are especially welcome: their model mappings
+  are the least calibrated.
 - Observed pattern measured, not just described: central bearing width (mm),
   edge-lift width (mm), centration direction/amount, movement.
 - Outcome: morning refraction/unaided VA, topography change if available,
@@ -55,6 +60,7 @@ When in doubt, leave it out — a case with fewer fields is still useful.
 
   ```bash
   node --check app.js
+  node --test "tests/*.test.js"
   python3 -m json.tool data/cases/example-case.json > /dev/null
   ```
 

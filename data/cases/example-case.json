@@ -1,1 +1,64 @@
-{"ageBand":"10-14","baseline":{"axialLengthMm":24.61,"eccentricity":0.52,"flatAxisDeg":175,"flatK":42.5,"hvidMm":11.6,"powerDifference7mmD":0.9,"pupilMm":5.8,"refraction":{"axisDeg":175,"cycloplegic":true,"cylinderD":-0.75,"sphereD":-3.75,"vertexDistanceMm":12},"steepK":43.25,"topographer":"Keratron"},"caseId":"case-example1","contributorNotes":"FICTIONAL EXAMPLE for format reference only — not a real patient. Bull's-eye pattern at dispensing; full correction by week 2.","eye":"OD","lens":{"attemptNumber":1,"centreThicknessMm":0.22,"cvaUm":0,"design":"dk4","evUm":0,"lensPowerD":0.75,"material":"Boston XO2","overallDiameterMm":11.0,"refKD":42.5,"targetSphereD":-3.75},"observedPattern":{"alignmentEvenness":"even","binding":false,"bubbles":false,"centralBearingMm":3.5,"centralPooling":false,"centration":"centred","decentrationMm":0.2,"edgeLiftWidthMm":0.4,"movementMm":0.7},"outcome":{"adverseEvents":["none"],"disposition":"dispensed","followUpWeeks":2,"morningRefraction":{"axisDeg":170,"cylinderD":-0.25,"sphereD":0.25},"treatmentZoneCentration":"centred","treatmentZoneMm":4.6,"unaidedVaLogMar":0.0,"wearingHoursPerNight":8},"schemaVersion":1}
+{
+  "ageBand": "10-14",
+  "baseline": {
+    "axialLengthMm": 24.61,
+    "eccentricity": 0.52,
+    "flatAxisDeg": 175,
+    "flatK": 42.5,
+    "hvidMm": 11.6,
+    "powerDifference7mmD": 0.9,
+    "pupilMm": 5.8,
+    "refraction": {
+      "axisDeg": 175,
+      "cycloplegic": true,
+      "cylinderD": -0.75,
+      "sphereD": -3.75,
+      "vertexDistanceMm": 12
+    },
+    "steepK": 43.25,
+    "topographer": "Keratron"
+  },
+  "caseId": "case-example1",
+  "contributorNotes": "FICTIONAL EXAMPLE for format reference only \u2014 not a real patient. Bull's-eye pattern at dispensing; full correction by week 2.",
+  "eye": "OD",
+  "lens": {
+    "attemptNumber": 1,
+    "centreThicknessMm": 0.22,
+    "cvaUm": 0,
+    "design": "dk4",
+    "evUm": 0,
+    "lensPowerD": 0.75,
+    "material": "Boston XO2",
+    "overallDiameterMm": 11.0,
+    "refKD": 42.5,
+    "targetSphereD": -3.75
+  },
+  "observedPattern": {
+    "alignmentEvenness": "even",
+    "binding": false,
+    "bubbles": false,
+    "centralBearingMm": 3.5,
+    "centralPooling": false,
+    "centration": "centred",
+    "decentrationMm": 0.2,
+    "edgeLiftWidthMm": 0.4,
+    "movementMm": 0.7
+  },
+  "outcome": {
+    "adverseEvents": [
+      "none"
+    ],
+    "disposition": "dispensed",
+    "followUpWeeks": 2,
+    "morningRefraction": {
+      "axisDeg": 170,
+      "cylinderD": -0.25,
+      "sphereD": 0.25
+    },
+    "treatmentZoneCentration": "centred",
+    "treatmentZoneMm": 4.6,
+    "unaidedVaLogMar": 0.0,
+    "wearingHoursPerNight": 8
+  },
+  "schemaVersion": 1
+}

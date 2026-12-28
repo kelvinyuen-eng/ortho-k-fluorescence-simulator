@@ -8,10 +8,12 @@
  * same eccentricity e; sag follows the conic formula. K varies sinusoidally
  * between flat and steep meridians.
  *
- * Lens (ortho-k): four-zone reverse-geometry APPROXIMATION — base optic
- * (treatment) zone, reverse (fitting) zone, alignment zone, peripheral zone.
- * Manufacturers do not publish zone radii/sags, so zone powers are derived
- * from the order parameters (Ref-K, target, CVA, EV) with documented offsets.
+ * Lens (ortho-k): reverse-geometry APPROXIMATION for several designs
+ * (OCUVIQ dK-4, Paragon CRT, Euclid Emerald/MAX, Contex OK E-System,
+ * DreamLens, Menicon Bloom Night / Z Night, and a generic custom design).
+ * Manufacturers do not publish zone radii/sags, so each design's order
+ * parameters are mapped onto spherical/linear zones with documented offsets
+ * and sag shifts — see the builder functions and README design table.
  * Lens (RGP): spherical base curve + flattened peripheral curve.
  *
  * The lens is seated so the minimum tear-layer thickness (TLT) is ~3 µm
@@ -39,6 +41,51 @@ function coveragePct(oad, hvid) { return (oad / hvid) * 100; }
 
 /** Guide rule: Ref-K from the flattest K / flattest Sim-K. */
 function suggestRefK(flatK, steepK) { return Math.min(flatK, steepK); }
+
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function snap(v, step) { return Math.round((Math.round(v / step) * step) * 100) / 100; }
+
+/** Paragon CRT guide: diameter = HVID − 1.0 mm, rounded to nearest 0.5 mm,
+ *  available 9.5–12.0 mm. */
+function suggestCrtDiameter(hvid) { return clamp(snap(hvid - 1.0, 0.5), 9.5, 12.0); }
+
+/** Euclid fitting guide (Three Factor Fitting): diameter = HVID − 1.0 mm
+ *  (standard OAD shown 10.6 mm). Available range 9.8–11.6 mm per Euclid's
+ *  OAD document. Snapped to 0.1 mm for display (assumption). */
+function suggestEuclidOAD(hvid) { return clamp(snap(hvid - 1.0, 0.1), 9.8, 11.6); }
+
+/** Contex OK E-System: 10.0–10.6 mm diameters centre best (quick fit guide);
+ *  suggestion caps at 10.6 and stays 0.6 mm inside HVID (assumption). */
+function suggestContexDiameter(hvid) { return clamp(snap(Math.min(10.6, hvid - 0.6), 0.1), 9.8, 11.0); }
+
+/** DreamLens diameters commonly 10.0 / 10.5 / 10.9 mm; nearest to HVID − 1.0
+ *  (sizing rule is an assumption — design is topography-driven). */
+function suggestDreamLensDiameter(hvid) {
+  var want = hvid - 1.0, best = 10.5;
+  [10.0, 10.5, 10.9].forEach(function (d) {
+    if (Math.abs(d - want) < Math.abs(best - want)) best = d;
+  });
+  return best;
+}
+
+/** Menicon Bloom Night / Z Night: diameter calculated from corneal diameter
+ *  by Easyfit software; HVID − 0.9 mm is an assumption (10.6 mm commonly
+ *  reported overall diameter). */
+function suggestMeniconDiameter(hvid) { return clamp(snap(hvid - 0.9, 0.1), 9.8, 11.6); }
+
+/** Generic custom: 95% of HVID as a neutral starting point (assumption). */
+function suggestGenericDiameter(hvid) { return clamp(snap(0.95 * hvid, 0.1), 9.5, 12.0); }
+
+/** Corneal sag difference (µm) between principal meridians at a chord
+ *  diameter (Euclid toric criterion uses elevation difference > 30 µm and
+ *  limbus-to-limbus extent ≥ 8 mm). */
+function sagDifferenceUm(cornea, chordMm) {
+  var r = chordMm / 2;
+  var axisRad = (cornea.axis * Math.PI) / 180;
+  var flat = corneaSag(r, axisRad, cornea);
+  var steep = corneaSag(r, axisRad + Math.PI / 2, cornea);
+  return Math.abs(steep - flat) * 1000;
+}
 
 /** Vertex-distance conversion of a spectacle power to the corneal plane. */
 function vertexConvert(powerD, vertexMm) {
@@ -76,32 +123,59 @@ function corneaSag(r, theta, cornea) {
 }
 
 /**
- * Lens back-surface sag (mm) at radius r from lens centre.
- * Zones are spherical segments joined continuously (offset at each boundary).
+ * Lens back-surface sag (mm) at radius r from lens centre, optionally at
+ * angle theta (rad, lens-centred) for toric-periphery designs.
+ * Zones are spherical segments (or linear tangent segments when `slope` is
+ * set) joined continuously. A zone may carry a sag shift that ramps linearly
+ * from shiftStart (at its inner boundary) to shiftEnd (at its outer
+ * boundary) — used to map RZD/LZA/e-value steps onto sag without steps in
+ * the surface. Toric designs carry zonesFlat/zonesSteep and the sag is
+ * interpolated sinusoidally between principal meridians.
  * Returns null outside the lens.
  */
-function lensSag(r, lens) {
-  if (r > lens.radius) return null;
-  var zones = lens.zones; // [{to: outer radius mm, R: radius mm, offset}]
+function zoneSagAt(zone, r) {
+  var raw = zone.slope != null ? zone.slope * r : sphereSag(r, zone.R);
+  var span = Math.max(1e-6, zone.to - zone.from);
+  var f = clamp((r - zone.from) / span, 0, 1);
+  var shift = (zone.shiftStart || 0) + ((zone.shiftEnd || 0) - (zone.shiftStart || 0)) * f;
+  return zone.offset + raw + shift;
+}
+function zonesSag(r, zones) {
   for (var i = 0; i < zones.length; i++) {
-    if (r <= zones[i].to || i === zones.length - 1) {
-      return zones[i].offset + sphereSag(r, zones[i].R);
-    }
+    if (r <= zones[i].to || i === zones.length - 1) return zoneSagAt(zones[i], r);
   }
   return null;
 }
+function lensSag(r, lens, theta) {
+  if (r > lens.radius) return null;
+  if (lens.zonesFlat && lens.zonesSteep && theta != null) {
+    var s = Math.sin(theta - (lens.toricAxisRad || 0));
+    var flat = zonesSag(r, lens.zonesFlat);
+    var steep = zonesSag(r, lens.zonesSteep);
+    return flat + (steep - flat) * s * s;
+  }
+  return zonesSag(r, lens.zones);
+}
 
 function buildZones(specs) {
-  // specs: [{to, powerD}] or [{to, R}]; offsets enforce sag continuity.
-  var zones = [], offset = 0, prevTo = 0, prevR = null, prevOffset = 0;
+  // specs: [{to, powerD}|{to, R}|{to, slope}, shiftStart?, shiftEnd?]
+  // offsets enforce sag continuity at each boundary (before shifts, which
+  // are themselves continuous when neighbouring zones share boundary values).
+  var zones = [], prevTo = 0, prevZone = null;
   specs.forEach(function (s, i) {
-    var R = s.R != null ? s.R : radiusFromK(s.powerD);
-    if (i === 0) { offset = 0; }
-    else {
-      offset = prevOffset + sphereSag(prevTo, prevR) - sphereSag(prevTo, R);
+    var zone = {
+      from: prevTo, to: s.to,
+      R: s.slope != null ? null : (s.R != null ? s.R : radiusFromK(s.powerD)),
+      slope: s.slope != null ? s.slope : null,
+      offset: 0,
+      shiftStart: s.shiftStart || 0, shiftEnd: s.shiftEnd || 0
+    };
+    if (i > 0) {
+      var rawHere = zone.slope != null ? zone.slope * prevTo : sphereSag(prevTo, zone.R);
+      zone.offset = zoneSagAt(prevZone, prevTo) - zone.shiftStart - rawHere;
     }
-    zones.push({ to: s.to, R: R, offset: offset });
-    prevTo = s.to; prevR = R; prevOffset = offset;
+    zones.push(zone);
+    prevTo = s.to; prevZone = zone;
   });
   return zones;
 }
@@ -142,6 +216,191 @@ function buildRgpLens(p) {
   return { radius: radius, zones: zones, bcD: kFromRadius(p.rgpBc) };
 }
 
+/*
+ * Other designs. Every mapping below is an APPROXIMATION: manufacturers do
+ * not publish zone radii/sags. Published parameter systems, diameter rules
+ * and adjustment directions are encoded; zone powers/widths marked
+ * "assumption" are modelling choices calibrated only for plausibility.
+ * Common assumption unless stated: reverse zone power = flat K + 1.00 D,
+ * peripheral curve = alignment − 7.00 D (as in the dK-4 model).
+ */
+
+/**
+ * Paragon CRT: ordered by BC (mm), return zone depth RZD (µm) and landing
+ * zone angle LZA (°). Optic zone 6.0 mm and return zone 1.0 mm wide are
+ * fixed; the landing zone is tangent (modelled as a linear segment with
+ * slope tan(LZA)). Deeper RZD = more sag: mapped as a sag shift ramping
+ * across the return zone to (RZD − 550) µm at the landing zone, so one
+ * 25 µm RZD step = 25 µm more sag/vault. Steeper LZA adds ≈15 µm sag per
+ * degree (ramped across the landing zone) and narrows edge lift via the
+ * steeper tangent slope. Dual Axis: second RZD/LZA pair for the steep
+ * meridian (pair 1 = flat meridian; assignment is an assumption), rendered
+ * as a toric periphery.
+ */
+function crtZones(p, cornea, rzd, lza) {
+  var radius = p.crtDia / 2;
+  var rzdShift = (rzd - 550) / 1000;          // mm of extra sag vs 550 µm baseline
+  var lzaShift = ((lza - 33) * 15) / 1000;    // ≈15 µm sag per degree vs 33°
+  return buildZones([
+    { to: 3.0, R: p.crtBc },
+    { to: 4.0, powerD: cornea.flatK + 1.0, shiftStart: 0, shiftEnd: rzdShift },
+    { to: radius, slope: Math.tan((lza * Math.PI) / 180) * 0.97, // 0.95 calibration: assumption
+      shiftStart: rzdShift, shiftEnd: rzdShift + lzaShift }
+  ]);
+}
+function buildCrtLens(p, cornea) {
+  var radius = p.crtDia / 2;
+  var lens = { radius: radius, bcD: kFromRadius(p.crtBc), zones: crtZones(p, cornea, p.crtRzd, p.crtLza) };
+  if (p.crtDual) {
+    lens.zonesFlat = crtZones(p, cornea, p.crtRzd, p.crtLza);
+    lens.zonesSteep = crtZones(p, cornea, p.crtRzd2, p.crtLza2);
+    lens.toricAxisRad = (cornea.axis * Math.PI) / 180;
+  }
+  return lens;
+}
+
+/**
+ * Euclid Emerald / MAX (Three Factor Fitting: flat K, target, HVID).
+ * Five curves with guide zone widths at 10.6 mm OAD — BOZ 6.2, reverse 0.5,
+ * alignment 1 0.7, alignment 2 0.5, peripheral 0.5 mm — scaled
+ * proportionally for other diameters (assumption). Alignment 1 radius =
+ * flat K, alignment 2 = alignment 1 − 1.50 D (Euclid certification
+ * material); the fitter's alignment offset (D, step size an assumption —
+ * guide states none) shifts both alignment curves. Base curve = flat K +
+ * target − 0.75 Jessen (target already includes +0.75 overcorrection per
+ * guide; formula is an assumption). Toric variant: alignment 2 toric,
+ * modelled with the steep-meridian alignment steepened by the corneal
+ * cylinder (amount is an assumption).
+ */
+function euclidZones(p, cornea, alignExtraD) {
+  var radius = p.euDia / 2;
+  var scale = p.euDia / 10.6;
+  var bcD = cornea.flatK + p.euTarget - 0.75;
+  var a1 = cornea.flatK + p.euAlign + alignExtraD;
+  var a2 = a1 - 1.50;
+  return buildZones([
+    { to: 3.1 * scale, powerD: bcD },
+    { to: 3.6 * scale, powerD: cornea.flatK + 3.0 },
+    { to: 4.3 * scale, powerD: a1 },
+    { to: 4.8 * scale, powerD: a2 },
+    { to: radius, powerD: a2 - 7.0 } // peripheral offset: assumption
+  ]);
+}
+function buildEuclidLens(p, cornea) {
+  var bcD = cornea.flatK + p.euTarget - 0.75;
+  var lens = { radius: p.euDia / 2, bcD: bcD, zones: euclidZones(p, cornea, 0) };
+  if (p.euVariant === "toric") {
+    lens.zonesFlat = euclidZones(p, cornea, 0);
+    lens.zonesSteep = euclidZones(p, cornea, Math.abs(cornea.steepK - cornea.flatK));
+    lens.toricAxisRad = (cornea.axis * Math.PI) / 180;
+  }
+  return lens;
+}
+
+/**
+ * Contex OK E-System: design code flat K / target / e-value. Base curve =
+ * flat K + target − 0.75 (Jessen; consistent with the literature example
+ * 43.00/−2.00 → BC 40.25 D). Fit is adjusted by e-value: ±0.05 e ≈ 11 µm,
+ * higher e loosens — mapped as a sag shift of −(e − corneal e) × 220 µm
+ * ramping across reverse/alignment/peripheral zones, so a lens designed
+ * for the cornea's own e is neutral. Aspheric periphery approximated by a
+ * flat peripheral curve (assumption). Optic zone 6.0 mm standard.
+ */
+function buildContexLens(p, cornea) {
+  var radius = p.cxDia / 2;
+  var bcD = p.cxK + p.cxTarget - 0.75;
+  var eShift = -((p.cxE - cornea.ecc) * 220) / 1000; // mm; higher e = less sag = looser
+  var ozR = p.cxOz / 2;
+  var zones = buildZones([
+    { to: ozR, powerD: bcD },
+    { to: ozR + 0.9, powerD: p.cxK + 1.0, shiftStart: 0, shiftEnd: eShift },
+    { to: Math.max(ozR + 1.0, radius - 0.4), powerD: p.cxK - 1.25,
+      shiftStart: eShift, shiftEnd: eShift },
+    { to: radius, powerD: p.cxK - 8.25, shiftStart: eShift, shiftEnd: eShift }
+  ]);
+  return { radius: radius, zones: zones, bcD: bcD };
+}
+
+/**
+ * DreamLens: topography-designed five-curve lens. Modelled like the other
+ * five-curve designs: base = flat K + target − 0.75 Jessen, reverse =
+ * flat K + 1.00, alignment = flat K + alignment offset (adjusted in
+ * ≥0.50 D steps for high/low riding), alignment 2 = alignment − 1.00 D,
+ * peripheral = alignment 2 − 7.00 D (widths/powers are assumptions).
+ */
+function buildDreamLens(p, cornea) {
+  var radius = p.dlDia / 2;
+  var bcD = cornea.flatK + p.dlTarget - 0.75;
+  var ozR = p.dlOz / 2;
+  var a1 = cornea.flatK + p.dlAlign;
+  var a2 = a1 - 1.0;
+  var zones = buildZones([
+    { to: ozR, powerD: bcD },
+    { to: ozR + 0.5, powerD: cornea.flatK + 1.0 },
+    { to: Math.max(ozR + 0.6, radius - 1.0), powerD: a1 },
+    { to: Math.max(ozR + 0.7, radius - 0.5), powerD: a2 },
+    { to: radius, powerD: a2 - 7.0 }
+  ]);
+  return { radius: radius, zones: zones, bcD: bcD };
+}
+
+/**
+ * Menicon Bloom Night / Z Night: tangential periphery calculated from
+ * topography by Easyfit. Modelled as base (6.0 mm optic zone) + reverse
+ * zone + linear tangential landing whose slope follows the corneal slope
+ * at the landing radius, reduced 8% for edge lift (assumption). Seated to
+ * ≈10 µm apical clearance. Compression factor (Jessen) adjustable
+ * 0.50–1.50 D, default 0.75.
+ */
+function buildMeniconLens(p, cornea) {
+  var radius = p.mnDia / 2;
+  var bcD = cornea.flatK + p.mnTarget - p.mnCompression;
+  var landR = Math.max(3.5, radius - 0.4);
+  var R = radiusFromK(cornea.flatK);
+  var q = 1 - cornea.ecc * cornea.ecc;
+  var denom = Math.sqrt(Math.max(0.05, 1 - (q * landR * landR) / (R * R)));
+  var cornealSlope = (landR / R) / denom; // d(sag)/dr of conic, approx.
+  var zones = buildZones([
+    { to: 3.0, powerD: bcD },
+    { to: 3.9, powerD: cornea.flatK + 1.0 },
+    { to: radius, slope: cornealSlope * 0.87 }
+  ]);
+  return { radius: radius, zones: zones, bcD: bcD, seatUm: 10 };
+}
+
+/**
+ * Generic custom design: direct zone radii and widths — the escape hatch
+ * for other designs (GOV, WAVE, Alpha, DRL, …) and for contributors to
+ * calibrate against contributed cases.
+ */
+function buildGenericLens(p) {
+  var radius = p.gnDia / 2;
+  var ozR = p.gnBoz / 2;
+  var revTo = ozR + p.gnRevW;
+  var alignTo = Math.min(radius - 0.1, revTo + p.gnAlignW);
+  var zones = buildZones([
+    { to: ozR, R: p.gnBcR },
+    { to: revTo, R: p.gnRevR },
+    { to: alignTo, R: p.gnAlignR },
+    { to: radius, R: p.gnPerR }
+  ]);
+  return { radius: radius, zones: zones, bcD: kFromRadius(p.gnBcR) };
+}
+
+var DESIGNS = ["dk4", "crt", "euclid", "contex", "dreamlens", "menicon", "generic", "rgp"];
+function buildLens(p, cornea) {
+  switch (p.design) {
+    case "crt": return buildCrtLens(p, cornea);
+    case "euclid": return buildEuclidLens(p, cornea);
+    case "contex": return buildContexLens(p, cornea);
+    case "dreamlens": return buildDreamLens(p, cornea);
+    case "menicon": return buildMeniconLens(p, cornea);
+    case "generic": return buildGenericLens(p);
+    case "rgp": return buildRgpLens(p);
+    default: return buildOrthoKLens(p); // dk4
+  }
+}
+
 /**
  * Tear-layer thickness field. Lens centre may be decentred by (decX, decY).
  * Seating: shift lens so minimum TLT over the lens footprint is ~3 µm.
@@ -151,7 +410,7 @@ function makeTltField(cornea, lens, decX, decY) {
   function rawClearanceMm(x, y) {
     var lx = x - decX, ly = y - decY;
     var lr = Math.hypot(lx, ly);
-    var ls = lensSag(lr, lens);
+    var ls = lensSag(lr, lens, Math.atan2(ly, lx));
     if (ls == null) return null;
     var cr = Math.hypot(x, y);
     var cs = corneaSag(cr, Math.atan2(y, x), cornea);
@@ -169,7 +428,7 @@ function makeTltField(cornea, lens, decX, decY) {
       if (c != null && c < min) min = c;
     }
   }
-  var seat = 0.003 - min; // mm added so min TLT = 3 µm
+  var seat = (lens.seatUm != null ? lens.seatUm : 3) / 1000 - min; // min TLT = seatUm (default 3 µm)
   return {
     seatMm: seat,
     tltAt: function (x, y) {
@@ -229,8 +488,36 @@ function profileMetrics(field, lens, decX) {
 function assess(p, cornea, lens, m) {
   var checks = [];
   function add(status, title, detail) { checks.push({ status: status, title: title, detail: detail }); }
+  function bearing(min, max, guideLabel, detail) {
+    add(m.centralBearingMm >= min && m.centralBearingMm <= max ? "pass" : "warn",
+      "Central bearing ≈ " + m.centralBearingMm.toFixed(1) + " mm (" + guideLabel + ")",
+      detail || "Read from simulated tear layer (TLT < 18 µm within the optic zone).");
+  }
+  function edge(min, max, guideLabel, narrowDetail, wideDetail) {
+    add(m.edgeLiftMm >= min && m.edgeLiftMm <= max ? "pass" : "warn",
+      "Edge-lift width ≈ " + m.edgeLiftMm.toFixed(2) + " mm (" + guideLabel + ")",
+      m.edgeLiftMm < min ? narrowDetail : m.edgeLiftMm > max ? wideDetail
+        : "Within the guide range in simulation.");
+  }
+  function alignment(detail) {
+    add(m.alignmentSdUm <= 15 ? "pass" : "warn",
+      "Alignment tear layer mean " + m.alignmentMeanUm.toFixed(0) + " µm, SD " + m.alignmentSdUm.toFixed(0) + " µm",
+      detail);
+  }
+  function diameter(chosen, suggested, ruleLabel) {
+    var cov = coveragePct(chosen, cornea.hvid);
+    add(Math.abs(chosen - suggested) <= 0.25 ? "pass" : "warn",
+      "Diameter " + chosen.toFixed(1) + " mm (" + cov.toFixed(1) + "% of HVID; " + ruleLabel +
+      " suggests " + suggested.toFixed(1) + " mm)",
+      chosen < suggested - 0.25
+        ? "Smaller than suggested — expect more movement / decentration."
+        : chosen > suggested + 0.25
+          ? "Larger than suggested — watch limbal impingement and tight fitting."
+          : "Matches the diameter rule for HVID " + cornea.hvid.toFixed(1) + " mm.");
+  }
+  var design = p.design || p.mode || "dk4";
 
-  if (p.mode === "dk4") {
+  if (design === "dk4") {
     var cov = coveragePct(p.oad, cornea.hvid);
     add(cov <= 95 ? (cov >= 90 ? "pass" : "warn") : "fail",
       "Coverage " + cov.toFixed(1) + "% of HVID (guide: ≤95%, OAD ≈ 95% of HVID)",
@@ -245,23 +532,14 @@ function assess(p, cornea, lens, m) {
         ? "Steeper than flat K — guide advises one step looser than optimal to avoid tight fitting."
         : "Guide: select Ref-K from flattest K / flattest Sim-K; try one step looser to avoid tight fitting.");
 
-    add(m.centralBearingMm >= 3 && m.centralBearingMm <= 4 ? "pass" : "warn",
-      "Central bearing ≈ " + m.centralBearingMm.toFixed(1) + " mm (guide optimal 3–4 mm)",
+    bearing(3, 4, "guide optimal 3–4 mm",
       m.centreTltUm > 25
         ? "Central pooling in simulation — guide suggests CVA −10 µm when central pooling occurs."
         : "Read from simulated tear layer (TLT < 18 µm within the optic zone).");
-
-    add(m.edgeLiftMm >= 0.3 && m.edgeLiftMm <= 0.55 ? "pass" : "warn",
-      "Edge-lift width ≈ " + m.edgeLiftMm.toFixed(2) + " mm (guide ≈ 0.4 mm)",
-      m.edgeLiftMm < 0.3
-        ? "Narrow edge lift — consider EV +10 µm or a looser Ref-K step."
-        : m.edgeLiftMm > 0.55
-          ? "Wide edge lift — consider EV −10 µm if excessive / bubble ingress."
-          : "Peripheral zone width under slit-lamp observation should be about 0.4 mm.");
-
-    add(m.alignmentSdUm <= 15 ? "pass" : "warn",
-      "Alignment tear layer mean " + m.alignmentMeanUm.toFixed(0) + " µm, SD " + m.alignmentSdUm.toFixed(0) + " µm",
-      "Guide: tear layer evenly distributed beneath the alignment zone (anchor vs elevation point).");
+    edge(0.3, 0.55, "guide ≈ 0.4 mm",
+      "Narrow edge lift — consider EV +10 µm or a looser Ref-K step.",
+      "Wide edge lift — consider EV −10 µm if excessive / bubble ingress.");
+    alignment("Guide: tear layer evenly distributed beneath the alignment zone (anchor vs elevation point).");
 
     var sphEffect = Math.abs(p.target);
     add(sphEffect <= 5.0 ? "pass" : "warn",
@@ -284,7 +562,121 @@ function assess(p, cornea, lens, m) {
       pd7 > 1.5
         ? "Guide: consider dK-4 Toric when corneal cyl at 7 mm zone > 1.50 DC; band by power difference (A1 <2.00 … A5 <4.00 D). Estimate only — measure S/I/N/T tangential values at 3.5 mm."
         : "Spherical design territory (≤1.50 D). Estimate only — measure on the tangential map.");
-  } else {
+  } else if (design === "crt") {
+    diameter(p.crtDia, suggestCrtDiameter(cornea.hvid), "CRT HVID − 1.0 mm");
+    bearing(3, 4, "CRT treatment zone 3–4 mm",
+      m.centreTltUm > 25
+        ? "Central pooling / vaulting in simulation — sag too deep: decrease RZD one 25 µm step."
+        : "Centred dark zone under 3 mm suggests too much sag — decrease RZD one step.");
+    edge(0.35, 0.65, "CRT ≈ 0.5 mm",
+      "Tight edge lift — flatten LZA 1° and/or decrease RZD.",
+      "Excessive edge lift — steepen LZA 1° (adds ≈15 µm sag).");
+    alignment("Landing zone should show moderate, even tear-film touch in the mid-periphery.");
+    add("pass", "Refraction over lens (ROL) target +0.50 to +1.00 D",
+      "BC is changed only for ROL, never to change the fit: ROL more myopic than +0.50 → flatten BC 0.1 mm; " +
+      "more hyperopic than +1.00 → steepen BC 0.1 mm. Jessen factor +0.50 D is built in.");
+    add("pass", "Adjustment order (CRT guide)",
+      "Lateral decentration: increase diameter, then increase RZD. Inferior decentration: increase " +
+      "diameter and/or flatten LZA. Tight edge: flatten LZA, then decrease RZD.");
+    if (p.crtDual) {
+      var rzdDiff = Math.abs(p.crtRzd2 - p.crtRzd);
+      add(rzdDiff <= 200 && Math.abs(p.crtLza2 - p.crtLza) <= 5 ? "pass" : "warn",
+        "Dual Axis RZD difference " + rzdDiff + " µm, LZA difference " +
+        Math.abs(p.crtLza2 - p.crtLza) + "° (guide max 200 µm / 5°)",
+        "Guide starting point: 0.75–1.50 D cyl ≈ 50 µm RZD difference; 1.50–1.75 D ≈ 75 µm. " +
+        "Rendered as toric periphery (pair 1 = flat meridian, pair 2 = steep — assumption).");
+    } else {
+      var cyl = Math.abs(cornea.steepK - cornea.flatK);
+      add(cyl < 0.75 ? "pass" : "warn",
+        "Corneal cylinder " + cyl.toFixed(2) + " D",
+        cyl < 0.75 ? "Spherical CRT territory."
+          : "Consider CRT Dual Axis (guide: ~50 µm RZD difference for 0.75–1.50 D cyl).");
+    }
+  } else if (design === "euclid") {
+    diameter(p.euDia, suggestEuclidOAD(cornea.hvid), "Euclid HVID − 1.0 mm");
+    bearing(3, 5, "assumption — guide gives no bearing width",
+      m.centreTltUm > 25
+        ? "Central pooling / central island pattern = too tight — loosen via alignment curves and/or diameter."
+        : "Bull's-eye: central bearing, pooling ring, even alignment, thin edge ring.");
+    edge(0.3, 0.65, "assumption — guide gives no edge-lift width",
+      "Narrow edge lift — loosen alignment curves / check diameter.",
+      "Wide edge lift — tighten alignment curves / check diameter.");
+    alignment("Decentration: adjust reverse curve, alignment curves and diameter first; toric last. " +
+      "Smiley (superior decentration) → tighten; frowny (inferior) → loosen.");
+    var myopia = Math.abs(Math.min(0, cornea.rxSph));
+    var kEu = cornea.flatK >= 39 && cornea.flatK <= 47;
+    add(myopia <= 5 && Math.abs(cornea.rxCyl) <= 1.5 && kEu ? "pass" : "warn",
+      "Candidate range: myopia " + myopia.toFixed(2) + " D, cyl " + Math.abs(cornea.rxCyl).toFixed(2) +
+      " D, flat K " + cornea.flatK.toFixed(2) + " D (guide ≤5.00 / ≤1.50 / 39.00–47.00, age ≥6)",
+      "Euclid fitting guide treatment range. Target = spherical equivalent + 0.75 D overcorrection; " +
+      "lens power fixed +0.50 D; target over-refraction +0.50 D.");
+    var sagDiff = sagDifferenceUm(cornea, 8);
+    add(sagDiff <= 30 ? "pass" : "warn",
+      "Est. elevation difference at 8 mm chord ≈ " + sagDiff.toFixed(0) + " µm (toric if > 30 µm)",
+      sagDiff > 30
+        ? "Guide toric criteria: elevation difference > 30 µm between principal meridians, limbus-to-limbus " +
+          "astigmatism (≥8 mm extent), or cyl ≤1.50 D with decentration uncorrectable by reverse/alignment/" +
+          "diameter changes. Apical astigmatism confined to the central 4–6 mm is not a toric indication."
+        : "Spherical territory by the elevation criterion (estimate from the conic model — measure on topography).");
+    if (cornea.ecc < 0.35) {
+      add("warn", "Low corneal e-value (" + cornea.ecc.toFixed(2) + ")",
+        "Guide: low e-values may need longer adaptation / enhanced design.");
+    }
+    add("pass", "Follow-up (guide)", "1 day, 1 week, 1 month, then 3, 6 and 12 months.");
+  } else if (design === "contex") {
+    diameter(p.cxDia, suggestContexDiameter(cornea.hvid), "Contex 10.0–10.6 mm centres best");
+    bearing(3, 5, "quick fit guide 3–5 mm",
+      "Base curve should show 2–4 mm of central bearing and cover the pupil; checklist: 3–5 mm bearing, " +
+      "narrow brilliant 360° pooling ring, wide heavy mid-peripheral bearing, ~1 mm blink movement.");
+    edge(0.25, 0.65, "assumption",
+      "Narrow edge lift — raise e-value 0.05 (≈11 µm looser).",
+      "Wide edge lift — lower e-value 0.05 (≈11 µm tighter).");
+    alignment("Alignment curve forces centration; medium-to-heavy bearing expected.");
+    add(Math.abs(p.cxE - cornea.ecc) <= 0.1 ? "pass" : "warn",
+      "Design e " + p.cxE.toFixed(2) + " vs corneal e " + cornea.ecc.toFixed(2),
+      "Tight lens → raise e (+0.05 loosens ≈11 µm); loose lens → lower e (−0.05 tightens ≈11 µm). " +
+      "Design code " + p.cxK.toFixed(2) + "/" + p.cxTarget.toFixed(2) + " (" + p.cxE.toFixed(2) + "e).");
+  } else if (design === "dreamlens") {
+    diameter(p.dlDia, suggestDreamLensDiameter(cornea.hvid), "10.0/10.5/10.9 mm sizes");
+    bearing(3, 5, "assumption",
+      "Topography-designed lens; judge centration and treatment zone on topography, pattern as a guide.");
+    edge(0.3, 0.65, "assumption",
+      "Narrow edge lift — flatten alignment (≥0.50 D steps).",
+      "Wide edge lift — steepen alignment (≥0.50 D steps).");
+    alignment("Lens riding high or low is corrected through the alignment zone in changes of at least 0.50 D.");
+    add(p.dlOz >= 5.0 && p.dlOz <= 6.2 ? "pass" : "warn",
+      "Optic zone " + p.dlOz.toFixed(1) + " mm (reported range 5.0–6.2 mm)",
+      "Smaller optic zones increase relative peripheral plus; watch night-vision symptoms with large pupils.");
+  } else if (design === "menicon") {
+    diameter(p.mnDia, suggestMeniconDiameter(cornea.hvid), "diameter from corneal diameter (assumption HVID − 0.9)");
+    bearing(3, 5, "assumption",
+      "Tangential periphery should land evenly; fluorescence alone is not sufficiently accurate — " +
+      "confirm with topography difference maps.");
+    edge(0.3, 0.65, "assumption",
+      "Narrow edge lift — tangential landing too steep / lens too tight.",
+      "Wide edge lift — tangential landing too flat / bubble ingress risk.");
+    alignment("Periphery is built from peripheral corneal shape (tangents); uneven alignment suggests toric variant.");
+    add(m.centreTltUm >= 5 && m.centreTltUm <= 20 ? "pass" : "warn",
+      "Apical clearance ≈ " + m.centreTltUm.toFixed(0) + " µm (design target ≈10 µm)",
+      "Bloom Night maintains central clearance when compression factor changes; Z Night clearance " +
+      "changes with base curve. Simulated value depends on seating assumption.");
+    var bloom = p.mnVariant !== "z-night";
+    add(!bloom || Math.abs(Math.min(0, cornea.rxSph)) <= 4 ? "pass" : "warn",
+      bloom ? "Bloom Night range: myopia to −4.00 D (CE myopia management)" : "Z Night: myopia correction design",
+      "Material Menicon Z (tisilfocon A), Dk 163. Toric variant available for higher corneal astigmatism. " +
+      "Fitting via Easyfit software from topography; certified fitters only.");
+  } else if (design === "generic") {
+    diameter(p.gnDia, suggestGenericDiameter(cornea.hvid), "95% HVID starting point (assumption)");
+    bearing(3, 5, "generic bull's-eye",
+      "Central bearing with a pooling ring and even alignment is the generic target pattern.");
+    edge(0.3, 0.65, "generic ≈0.4–0.5 mm",
+      "Narrow edge lift — flatten peripheral curve or reduce alignment sag.",
+      "Wide edge lift — steepen peripheral curve or increase alignment sag.");
+    alignment("Uneven alignment on a toric cornea suggests a toric periphery design.");
+    add("pass", "Generic design — calibrate against cases",
+      "Zone radii/widths are direct inputs. Contribute anonymised cases for this design so the " +
+      "community can fit real zone geometry (see CONTRIBUTING.md).");
+  } else { // rgp
     var covR = coveragePct(p.rgpDia, cornea.hvid);
     add("pass", "Diameter " + p.rgpDia.toFixed(1) + " mm (" + covR.toFixed(0) + "% of HVID)",
       "Typical RGP diameters sit well inside the limbus; assess movement and lid interaction on eye.");
@@ -303,39 +695,140 @@ function powerOutputs(p, cornea, lens) {
   var rxCornealCyl = vertexConvert(cornea.rxSph + cornea.rxCyl, cornea.vertex) - rxCornealSph;
   var out = [];
   out.push(["Rx at corneal plane", rxCornealSph.toFixed(2) + " / " + rxCornealCyl.toFixed(2) + " D"]);
-  if (p.mode === "dk4") {
-    var flattening = p.refK - lens.bcD; // = |target| + Jessen
-    out.push(["Base curve (approx.)", lens.bcD.toFixed(2) + " D  (" + radiusFromK(lens.bcD).toFixed(2) + " mm)"]);
-    out.push(["Corneal flattening", flattening.toFixed(2) + " D (target + Jessen " + p.jessen.toFixed(2) + " D)"]);
-    out.push(["Lens power (estimate)", (rxCornealSph + flattening).toFixed(2) + " D"]);
-    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
-  } else {
+  var design = p.design || p.mode || "dk4";
+  if (design === "rgp") {
     var tearLens = lens.bcD - cornea.flatK;
     out.push(["Base curve", lens.bcD.toFixed(2) + " D  (" + p.rgpBc.toFixed(2) + " mm)"]);
     out.push(["Tear lens (BC − flat K)", (tearLens >= 0 ? "+" : "") + tearLens.toFixed(2) + " D"]);
     out.push(["Recommended lens power", (rxCornealSph - tearLens).toFixed(2) + " D sphere"]);
     out.push(["Residual cyl (corneal, uncorrected by sphere RGP)",
       (rxCornealCyl + (cornea.steepK - cornea.flatK)).toFixed(2) + " D approx."]);
+    return out;
+  }
+  var flattening = (design === "dk4" ? p.refK : cornea.flatK) - lens.bcD;
+  out.push(["Base curve (approx.)", lens.bcD.toFixed(2) + " D  (" + radiusFromK(lens.bcD).toFixed(2) + " mm)"]);
+  out.push(["Corneal flattening vs flat K", flattening.toFixed(2) + " D"]);
+  if (design === "dk4") {
+    out.push(["Lens power (estimate)", (rxCornealSph + flattening).toFixed(2) + " D"]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
+  } else if (design === "crt") {
+    out.push(["Lens designation", p.crtBc.toFixed(1) + "-" + p.crtRzd +
+      (p.crtDual ? "/" + p.crtRzd2 : "") + "-" + p.crtLza + (p.crtDual ? "/" + p.crtLza2 : "") +
+      "  ⌀" + p.crtDia.toFixed(1)]);
+    out.push(["Target / Jessen", p.crtTarget.toFixed(2) + " D / +0.50 D built in"]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (ROL target +0.50 to +1.00 D over lens)"]);
+  } else if (design === "euclid") {
+    out.push(["Target (sph. equiv. + 0.75)", p.euTarget.toFixed(2) + " D"]);
+    out.push(["Lens power (guide)", "+0.50 D fixed; target over-refraction +0.50 D"]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
+  } else if (design === "contex") {
+    out.push(["Design code", p.cxK.toFixed(2) + "/" + p.cxTarget.toFixed(2) +
+      " (" + p.cxE.toFixed(2) + "e) / " + radiusFromK(lens.bcD).toFixed(2) + " / " + p.cxDia.toFixed(1)]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
+  } else if (design === "menicon") {
+    out.push(["Compression factor", p.mnCompression.toFixed(2) + " D"]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
+  } else if (design === "generic") {
+    out.push(["Zone radii BC/rev/align/periph",
+      [p.gnBcR, p.gnRevR, p.gnAlignR, p.gnPerR].map(function (r) { return r.toFixed(2); }).join(" / ") + " mm"]);
+    out.push(["Target / Jessen", p.gnTarget.toFixed(2) + " D / " + p.gnJessen.toFixed(2) + " D"]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
+  } else { // dreamlens
+    out.push(["Target / Jessen", p.dlTarget.toFixed(2) + " D / +0.75 D"]);
+    out.push(["Predicted morning residual", (rxCornealSph + flattening).toFixed(2) + " D sphere (before daytime regression)"]);
   }
   return out;
 }
 
 /* ---------------- browser UI ---------------- */
 
+var DESIGN_PANELS = {
+  dk4: "dk4Inputs", crt: "crtInputs", euclid: "euclidInputs", contex: "contexInputs",
+  dreamlens: "dreamlensInputs", menicon: "meniconInputs", generic: "genericInputs", rgp: "rgpInputs"
+};
+var INPUT_IDS = ["flatK", "steepK", "axis", "ecc", "hvid", "rxSph", "rxCyl", "vertex",
+  "dk4Variant", "refK", "target", "oad", "jessen", "cva", "ev",
+  "crtBc", "crtRzd", "crtLza", "crtDia", "crtTarget", "crtDual", "crtRzd2", "crtLza2",
+  "euVariant", "euTarget", "euDia", "euAlign",
+  "cxK", "cxTarget", "cxE", "cxDia", "cxOz",
+  "dlDia", "dlTarget", "dlAlign", "dlOz",
+  "mnVariant", "mnDia", "mnTarget", "mnCompression",
+  "gnBcR", "gnRevR", "gnAlignR", "gnPerR", "gnBoz", "gnRevW", "gnAlignW",
+  "gnDia", "gnTarget", "gnJessen",
+  "rgpBc", "rgpDia", "decX", "decY"];
+
 function readInputs() {
   function num(id) { return parseFloat(document.getElementById(id).value) || 0; }
+  function val(id) { return document.getElementById(id).value; }
   var cornea = {
     flatK: num("flatK"), steepK: num("steepK"), axis: num("axis"), ecc: num("ecc"),
     hvid: num("hvid"), rxSph: num("rxSph"), rxCyl: num("rxCyl"), vertex: num("vertex")
   };
   var p = {
-    mode: document.getElementById("tabDk4").classList.contains("active") ? "dk4" : "rgp",
-    refK: num("refK"), target: num("target"), oad: num("oad"), jessen: num("jessen"),
-    cva: num("cva"), ev: num("ev"), rgpBc: num("rgpBc"), rgpDia: num("rgpDia"),
+    design: val("design"),
+    dk4Variant: val("dk4Variant"), refK: num("refK"), target: num("target"), oad: num("oad"),
+    jessen: num("jessen"), cva: num("cva"), ev: num("ev"),
+    crtBc: num("crtBc"), crtRzd: num("crtRzd"), crtLza: num("crtLza"), crtDia: num("crtDia"),
+    crtTarget: num("crtTarget"), crtDual: document.getElementById("crtDual").checked,
+    crtRzd2: num("crtRzd2"), crtLza2: num("crtLza2"),
+    euVariant: val("euVariant"), euTarget: num("euTarget"), euDia: num("euDia"), euAlign: num("euAlign"),
+    cxK: num("cxK"), cxTarget: num("cxTarget"), cxE: num("cxE"), cxDia: num("cxDia"), cxOz: num("cxOz"),
+    dlDia: num("dlDia"), dlTarget: num("dlTarget"), dlAlign: num("dlAlign"), dlOz: num("dlOz"),
+    mnVariant: val("mnVariant"), mnDia: num("mnDia"), mnTarget: num("mnTarget"),
+    mnCompression: num("mnCompression"),
+    gnBcR: num("gnBcR"), gnRevR: num("gnRevR"), gnAlignR: num("gnAlignR"), gnPerR: num("gnPerR"),
+    gnBoz: num("gnBoz"), gnRevW: num("gnRevW"), gnAlignW: num("gnAlignW"),
+    gnDia: num("gnDia"), gnTarget: num("gnTarget"), gnJessen: num("gnJessen"),
+    rgpBc: num("rgpBc"), rgpDia: num("rgpDia"),
     decX: num("decX"), decY: num("decY")
   };
+  p.mode = p.design; // legacy field
   return { cornea: cornea, p: p };
 }
+
+function suggestionText(cornea, p) {
+  switch (p.design) {
+    case "crt":
+      return "CRT guide: diameter = HVID − 1.0 mm → " + suggestCrtDiameter(cornea.hvid).toFixed(1) +
+        " mm (0.5 mm steps). Starting BC ≈ flat K + target − 0.50 Jessen = " +
+        radiusFromK(cornea.flatK + p.crtTarget - 0.5).toFixed(2) + " mm.";
+    case "euclid":
+      return "Euclid guide (Three Factor Fitting): diameter = HVID − 1.0 mm → " +
+        suggestEuclidOAD(cornea.hvid).toFixed(1) + " mm. Target = spherical equivalent + 0.75 D.";
+    case "contex":
+      return "Contex: 10.0–10.6 mm diameters centre best → suggested " +
+        suggestContexDiameter(cornea.hvid).toFixed(1) + " mm. Start e at the corneal e (" +
+        cornea.ecc.toFixed(2) + ").";
+    case "dreamlens":
+      return "DreamLens sizes 10.0 / 10.5 / 10.9 mm → nearest suggested " +
+        suggestDreamLensDiameter(cornea.hvid).toFixed(1) + " mm (sizing rule an assumption).";
+    case "menicon":
+      return "Menicon: diameter calculated from corneal diameter by Easyfit → assumed " +
+        suggestMeniconDiameter(cornea.hvid).toFixed(1) + " mm (HVID − 0.9).";
+    case "generic":
+      return "Generic starting point: diameter 95% of HVID → " +
+        suggestGenericDiameter(cornea.hvid).toFixed(1) + " mm (assumption).";
+    case "rgp":
+      return "RGP: base curve near flat K (" + radiusFromK(cornea.flatK).toFixed(2) +
+        " mm), diameter well inside the limbus.";
+    default:
+      return "Guide suggestions: Ref-K " + suggestRefK(cornea.flatK, cornea.steepK).toFixed(2) +
+        " D (= flattest K); OAD " + suggestOAD(cornea.hvid).toFixed(1) + " mm (95% of HVID " +
+        cornea.hvid.toFixed(1) + " mm, coverage " + coveragePct(suggestOAD(cornea.hvid), cornea.hvid).toFixed(1) +
+        "%). Current coverage " + coveragePct(p.oad, cornea.hvid).toFixed(1) + "%.";
+  }
+}
+
+var GUIDE_NOTES = {
+  dk4: "Criteria summarised from the Oculus OCUVIQ dK-4 / dK-4 Toric Quick Fitting Guides (see README).",
+  crt: "Criteria summarised from the Paragon CRT fitting guide (see README). RZD/LZA-to-sag mapping is a documented approximation.",
+  euclid: "Criteria summarised from the Euclid Fitting Guide and Euclid Fitting Guide Toric (see README). Zone radii are not published; alignment step size is an assumption.",
+  contex: "Criteria summarised from the Contex OK E-System quick fit guide (see README).",
+  dreamlens: "DreamLens is topography-designed; published parameters are sparse, so most geometry here is assumption (see README).",
+  menicon: "Menicon Bloom Night / Z Night are fitted from topography with Easyfit; tangential-landing geometry here is an approximation (see README).",
+  generic: "Generic custom design: direct zone radii/widths for any other design. Calibrate against contributed cases.",
+  rgp: "Simple spherical RGP assessment."
+};
 
 function tltColour(tlt) {
   // µm -> fluorescein-like colour: dark bearing -> green pooling -> pale deep.
@@ -419,17 +912,16 @@ function drawProfile(canvas, m, lens, decX) {
 
 function render() {
   var inp = readInputs(), cornea = inp.cornea, p = inp.p;
-  var lens = p.mode === "dk4" ? buildOrthoKLens(p) : buildRgpLens(p);
+  var lens = buildLens(p, cornea);
   var field = makeTltField(cornea, lens, p.decX, p.decY);
   var m = profileMetrics(field, lens, p.decX);
 
   document.getElementById("decXVal").textContent = p.decX.toFixed(1);
   document.getElementById("decYVal").textContent = p.decY.toFixed(1);
-  document.getElementById("suggestions").textContent =
-    "Guide suggestions: Ref-K " + suggestRefK(cornea.flatK, cornea.steepK).toFixed(2) +
-    " D (= flattest K); OAD " + suggestOAD(cornea.hvid).toFixed(1) + " mm (95% of HVID " +
-    cornea.hvid.toFixed(1) + " mm, coverage " + coveragePct(suggestOAD(cornea.hvid), cornea.hvid).toFixed(1) +
-    "%). Current coverage " + coveragePct(p.oad, cornea.hvid).toFixed(1) + "%.";
+  document.getElementById("suggestions").textContent = suggestionText(cornea, p);
+  document.getElementById("guideNote").textContent =
+    (GUIDE_NOTES[p.design] || "") +
+    " Metrics are read off the simulated tear layer, so treat pass/warn as indicative.";
 
   drawPattern(document.getElementById("pattern"), cornea, lens, field, p);
   drawProfile(document.getElementById("profile"), m, lens, p.decX);
@@ -456,26 +948,57 @@ function refreshSetList() {
     .map(function (n) { return '<option value="' + n.replace(/"/g, "&quot;") + '">' + n + "</option>"; }).join("");
 }
 function collectState() {
-  var ids = ["flatK", "steepK", "axis", "ecc", "hvid", "rxSph", "rxCyl", "vertex",
-    "refK", "target", "oad", "jessen", "cva", "ev", "rgpBc", "rgpDia", "decX", "decY"];
-  var s = { mode: document.getElementById("tabDk4").classList.contains("active") ? "dk4" : "rgp" };
-  ids.forEach(function (id) { s[id] = document.getElementById(id).value; });
+  var s = { design: document.getElementById("design").value };
+  INPUT_IDS.forEach(function (id) {
+    var el = document.getElementById(id);
+    s[id] = el.type === "checkbox" ? el.checked : el.value;
+  });
   return s;
 }
 function applyState(s) {
   if (!s) return;
-  setMode(s.mode === "rgp" ? "rgp" : "dk4");
+  // Legacy sets saved {mode: "dk4"|"rgp", ...} with no design field.
+  var design = s.design || (s.mode === "rgp" ? "rgp" : "dk4");
+  setDesign(DESIGNS.indexOf(design) >= 0 ? design : "dk4");
   Object.keys(s).forEach(function (id) {
+    if (id === "design" || id === "mode") return;
     var el = document.getElementById(id);
-    if (el && id !== "mode") el.value = s[id];
+    if (!el) return;
+    if (el.type === "checkbox") el.checked = !!s[id];
+    else el.value = s[id];
   });
   render();
 }
-function setMode(mode) {
-  document.getElementById("tabDk4").classList.toggle("active", mode === "dk4");
-  document.getElementById("tabRgp").classList.toggle("active", mode === "rgp");
-  document.getElementById("dk4Inputs").hidden = mode !== "dk4";
-  document.getElementById("rgpInputs").hidden = mode !== "rgp";
+function setDesign(design) {
+  document.getElementById("design").value = design;
+  Object.keys(DESIGN_PANELS).forEach(function (d) {
+    document.getElementById(DESIGN_PANELS[d]).hidden = d !== design;
+  });
+}
+
+function applySuggestions() {
+  var inp = readInputs(), cornea = inp.cornea, p = inp.p;
+  function set(id, v) { document.getElementById(id).value = v; }
+  switch (p.design) {
+    case "crt":
+      set("crtDia", suggestCrtDiameter(cornea.hvid).toFixed(1));
+      set("crtBc", (Math.round(radiusFromK(cornea.flatK + p.crtTarget - 0.5) * 10) / 10).toFixed(1));
+      break;
+    case "euclid": set("euDia", suggestEuclidOAD(cornea.hvid).toFixed(1)); break;
+    case "contex":
+      set("cxDia", suggestContexDiameter(cornea.hvid).toFixed(1));
+      set("cxK", cornea.flatK.toFixed(2));
+      set("cxE", cornea.ecc.toFixed(2));
+      break;
+    case "dreamlens": set("dlDia", suggestDreamLensDiameter(cornea.hvid).toFixed(1)); break;
+    case "menicon": set("mnDia", suggestMeniconDiameter(cornea.hvid).toFixed(1)); break;
+    case "generic": set("gnDia", suggestGenericDiameter(cornea.hvid).toFixed(1)); break;
+    case "rgp": set("rgpBc", radiusFromK(cornea.flatK).toFixed(2)); break;
+    default:
+      set("refK", suggestRefK(cornea.flatK, cornea.steepK).toFixed(2));
+      set("oad", suggestOAD(cornea.hvid).toFixed(1));
+  }
+  render();
 }
 
 function init() {
@@ -483,14 +1006,10 @@ function init() {
     el.addEventListener("input", render);
     el.addEventListener("change", render);
   });
-  document.getElementById("tabDk4").addEventListener("click", function () { setMode("dk4"); render(); });
-  document.getElementById("tabRgp").addEventListener("click", function () { setMode("rgp"); render(); });
-  document.getElementById("applyGuide").addEventListener("click", function () {
-    var inp = readInputs();
-    document.getElementById("refK").value = suggestRefK(inp.cornea.flatK, inp.cornea.steepK).toFixed(2);
-    document.getElementById("oad").value = suggestOAD(inp.cornea.hvid).toFixed(1);
-    render();
+  document.getElementById("design").addEventListener("change", function (ev) {
+    setDesign(ev.target.value); render();
   });
+  document.getElementById("applyGuide").addEventListener("click", applySuggestions);
   document.getElementById("saveSet").addEventListener("click", function () {
     var name = document.getElementById("setName").value.trim();
     if (!name) { alert("Give the set a name first."); return; }
@@ -515,6 +1034,7 @@ function init() {
     f.text().then(function (t) { applyState(JSON.parse(t)); })
       .catch(function () { alert("Could not parse that JSON file."); });
   });
+  setDesign(document.getElementById("design").value || "dk4");
   refreshSetList();
   render();
 }
@@ -524,9 +1044,21 @@ if (typeof document !== "undefined") {
 }
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
+    DESIGNS: DESIGNS,
     suggestOAD: suggestOAD, coveragePct: coveragePct, suggestRefK: suggestRefK,
+    suggestCrtDiameter: suggestCrtDiameter, suggestEuclidOAD: suggestEuclidOAD,
+    suggestContexDiameter: suggestContexDiameter,
+    suggestDreamLensDiameter: suggestDreamLensDiameter,
+    suggestMeniconDiameter: suggestMeniconDiameter,
+    suggestGenericDiameter: suggestGenericDiameter,
+    sagDifferenceUm: sagDifferenceUm,
     vertexConvert: vertexConvert, asymmetricityBand: asymmetricityBand,
-    buildOrthoKLens: buildOrthoKLens, buildRgpLens: buildRgpLens,
+    buildZones: buildZones, lensSag: lensSag,
+    buildOrthoKLens: buildOrthoKLens, buildCrtLens: buildCrtLens,
+    buildEuclidLens: buildEuclidLens, buildContexLens: buildContexLens,
+    buildDreamLens: buildDreamLens, buildMeniconLens: buildMeniconLens,
+    buildGenericLens: buildGenericLens, buildRgpLens: buildRgpLens,
+    buildLens: buildLens,
     makeTltField: makeTltField, profileMetrics: profileMetrics,
     assess: assess, powerOutputs: powerOutputs
   };

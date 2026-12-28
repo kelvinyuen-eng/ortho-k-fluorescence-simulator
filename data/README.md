@@ -30,9 +30,17 @@ keep them purely clinical.
   K and flat axis, eccentricity, HVID, dim-light pupil, axial length, and the
   7 mm-zone corneal power difference from the tangential map
   (`|(S+I)/2 − (N+T)/2|` sampled 3.5 mm from centre) if you measured it.
-- `lens` — design (`dk4`, `dk4-toric`, `other-ortho-k`, `rgp`), Ref-K, target
-  sphere/cylinder, asymmetricity band, OAD, base curve (RGP), lens power,
-  CVA/EV in µm (0 = Std), material, centre thickness, attempt number.
+- `lens` — design (`dk4`, `dk4-toric`, `crt`, `crt-dual-axis`,
+  `euclid-emerald`, `euclid-max`, `euclid-toric`, `contex-ok-e`, `dreamlens`,
+  `menicon-bloom-night`, `menicon-z-night`, `generic`, `rgp`, `other`) plus
+  the design's own parameters, all optional: Ref-K, target sphere/cylinder,
+  asymmetricity band, CVA/EV (dK-4); base curve, `rzdUm`/`rzd2Um`,
+  `lzaDeg`/`lza2Deg` (CRT/Dual Axis); `alignmentOffsetD` (Euclid/DreamLens);
+  `eValue` (Contex); `compressionFactorD` (Menicon); `jessenFactorD`,
+  `opticZoneMm`; generic zone radii/widths (`reverseCurveMm`,
+  `alignmentCurveMm`, `peripheralCurveMm`, `reverseZoneWidthMm`,
+  `alignmentZoneWidthMm`); OAD, lens power, material, centre thickness,
+  attempt number.
 - `observedPattern` — measured central bearing width, central pooling flag,
   edge-lift width, centration direction and amount, blink movement,
   alignment evenness, toric rotation, binding/bubbles.

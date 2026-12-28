@@ -4,17 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ortho-K / RGP Fluorescence Pattern Simulator</title>
-<meta name="description" content="Open-source simulator of ortho-k (OCUVIQ dK-4 style) and RGP fluorescein fitting patterns, with anonymised case-data contribution.">
+<meta name="description" content="Open-source simulator of ortho-k (dK-4, CRT, Euclid, Contex, DreamLens, Menicon and generic designs) and RGP fluorescein fitting patterns, with anonymised case-data contribution.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
   <h1>Ortho-K / RGP Fluorescence Pattern Simulator</h1>
-  <p class="subtitle">Predict the fluorescein pattern before you fit — dK-4-style ortho-k and simple RGP,
-  over a conic demo cornea, checked against published fitting-guide criteria.</p>
+  <p class="subtitle">Predict the fluorescein pattern before you fit — dK-4, CRT, Euclid, Contex,
+  DreamLens, Menicon and generic ortho-k designs plus simple RGP, over a conic demo cornea, checked
+  against published fitting-guide criteria.</p>
   <p class="caveat"><strong>Educational tool, not a medical device.</strong> The lens geometry is a
-  four-zone reverse-geometry <em>approximation</em>: manufacturers do not publish zone radii or sagittal
-  depths, so simulated tear-layer thickness is an estimate for learning and pre-fitting discussion,
+  reverse-geometry <em>approximation</em> for every design: manufacturers do not publish zone radii or
+  sagittal depths, so each design's order parameters are mapped onto model zones with documented
+  assumptions. Simulated tear-layer thickness is an estimate for learning and pre-fitting discussion,
   never a substitute for on-eye fluorescein assessment and topography.</p>
 </header>
 
@@ -32,14 +34,25 @@
       <label>Vertex distance (mm)<input type="number" id="vertex" step="0.5" min="0" max="20" value="12"></label>
     </div>
 
-    <h2>Lens</h2>
-    <div class="tabs" role="tablist">
-      <button type="button" id="tabDk4" class="tab active">Ortho-k (dK-4 style)</button>
-      <button type="button" id="tabRgp" class="tab">RGP</button>
-    </div>
+    <h2>Lens design</h2>
+    <label>Design
+      <select id="design">
+        <option value="dk4" selected>OCUVIQ dK-4 / dK-4 Toric</option>
+        <option value="crt">Paragon CRT / CRT Dual Axis</option>
+        <option value="euclid">Euclid Emerald / MAX / Toric</option>
+        <option value="contex">Contex OK E-System</option>
+        <option value="dreamlens">DreamLens</option>
+        <option value="menicon">Menicon Bloom Night / Z Night</option>
+        <option value="generic">Generic custom (direct zone radii)</option>
+        <option value="rgp">RGP (spherical)</option>
+      </select>
+    </label>
 
     <div id="dk4Inputs">
       <div class="grid">
+        <label>Variant
+          <select id="dk4Variant"><option value="dk4" selected>dK-4 spherical</option><option value="dk4-toric">dK-4 Toric</option></select>
+        </label>
         <label>Ref-K (D)<input type="number" id="refK" step="0.25" min="35" max="55" value="42.50"></label>
         <label>Target power (D)<input type="number" id="target" step="0.25" max="0" value="-4.00"></label>
         <label>OAD (mm)<input type="number" id="oad" step="0.1" min="10" max="11.6" value="11.0"></label>
@@ -51,13 +64,113 @@
           <select id="ev"><option value="-10">−10 µm</option><option value="0" selected>Std</option><option value="10">+10 µm</option></select>
         </label>
       </div>
-      <p class="hint" id="suggestions"></p>
-      <div class="row">
-        <button type="button" id="applyGuide">Apply guide suggestions (Ref-K = flat K, OAD = 95% HVID)</button>
-      </div>
       <p class="hint">Guide advice: select Ref-K from the flattest K / flattest Sim-K, and try one step
       <em>looser</em> in Ref-K to avoid a tight fit even when the pattern looks optimal.
-      Materials per guide: Boston XO (Dk/t 100) or Boston XO2 (Dk/t 146), centre thickness 0.20/0.22 mm.</p>
+      Materials per guide: Boston XO (Dk/t 100) or Boston XO2 (Dk/t 146), centre thickness 0.20/0.22 mm.
+      Toric asymmetricity is assessed by band (see checks), not rendered.</p>
+    </div>
+
+    <div id="crtInputs" hidden>
+      <div class="grid">
+        <label>Base curve (mm)<input type="number" id="crtBc" step="0.1" min="6.5" max="10.5" value="8.9"></label>
+        <label>Diameter (mm)<input type="number" id="crtDia" step="0.5" min="9.5" max="12" value="10.5"></label>
+        <label>RZD (µm)<input type="number" id="crtRzd" step="25" min="400" max="800" value="550"></label>
+        <label>LZA (°)<input type="number" id="crtLza" step="1" min="25" max="40" value="33"></label>
+        <label>Target (D)<input type="number" id="crtTarget" step="0.25" max="0" value="-4.00"></label>
+        <label>Dual Axis (toric periphery)<input type="checkbox" id="crtDual"></label>
+        <label>RZD2 steep meridian (µm)<input type="number" id="crtRzd2" step="25" min="400" max="800" value="600"></label>
+        <label>LZA2 steep meridian (°)<input type="number" id="crtLza2" step="1" min="25" max="40" value="34"></label>
+      </div>
+      <p class="hint">CRT is ordered BC–RZD–LZA (e.g. 8.9-550-33). Diameter = HVID − 1.0 mm rounded to
+      nearest 0.5; optic zone 6.0 mm, return zone 1.0 mm, tangent landing zone; Jessen +0.50 D built in.
+      Deeper RZD = more sag/vault (25 µm step = 25 µm sag in this model); steeper LZA adds ≈15 µm sag
+      per degree and narrows edge lift. BC is changed only for refraction over lens (target +0.50 to
+      +1.00 D), never to change the fit.</p>
+    </div>
+
+    <div id="euclidInputs" hidden>
+      <div class="grid">
+        <label>Variant
+          <select id="euVariant">
+            <option value="emerald" selected>Emerald</option>
+            <option value="max">MAX</option>
+            <option value="toric">Emerald/MAX Toric</option>
+          </select>
+        </label>
+        <label>Target (D)<input type="number" id="euTarget" step="0.25" max="0" value="-4.00"></label>
+        <label>OAD (mm)<input type="number" id="euDia" step="0.1" min="9.8" max="11.6" value="10.6"></label>
+        <label>Alignment offset (D)<input type="number" id="euAlign" step="0.25" min="-2" max="2" value="0"></label>
+      </div>
+      <p class="hint">Three Factor Fitting: flat K, target, HVID. Diameter = HVID − 1.0 mm (standard
+      10.6 mm; available 9.8–11.6). Target = spherical equivalent + 0.75 D overcorrection; lens power
+      fixed +0.50 D; target over-refraction +0.50 D. Five curves (BOZ 6.2 / reverse 0.5 / alignment 1
+      0.7 / alignment 2 0.5 / peripheral 0.5 mm at 10.6 OAD); alignment 1 = flat K, alignment 2 =
+      alignment 1 − 1.50 D; toric version has a toric alignment 2. Alignment offset step size is an
+      assumption — the guide states none. Materials (certification material, not the fitting guide):
+      Emerald Oprifocon A Dk 85, MAX Tisilfocon A Dk 180.</p>
+    </div>
+
+    <div id="contexInputs" hidden>
+      <div class="grid">
+        <label>Design flat K (D)<input type="number" id="cxK" step="0.25" min="35" max="55" value="42.50"></label>
+        <label>Target (D)<input type="number" id="cxTarget" step="0.25" max="0" value="-4.00"></label>
+        <label>e-value<input type="number" id="cxE" step="0.05" min="0.2" max="0.8" value="0.50"></label>
+        <label>Diameter (mm)<input type="number" id="cxDia" step="0.1" min="9.8" max="11.2" value="10.6"></label>
+        <label>Optic zone (mm)
+          <select id="cxOz"><option value="6" selected>6.0 standard</option><option value="6.5">6.5</option><option value="7">7.0</option></select>
+        </label>
+      </div>
+      <p class="hint">Design code flat K / target / e-value, e.g. 43.00/−5.00 (0.50e). Diameter
+      10.0–10.6 mm centres best; optic zone 6.0 mm standard (6.5/7.0 for larger pupils). Tight lens →
+      raise e (+0.05 loosens ≈11 µm); loose lens → lower e. Aspheric periphery approximated.</p>
+    </div>
+
+    <div id="dreamlensInputs" hidden>
+      <div class="grid">
+        <label>Diameter (mm)<input type="number" id="dlDia" step="0.1" min="9.8" max="11.4" value="10.5"></label>
+        <label>Target (D)<input type="number" id="dlTarget" step="0.25" max="0" value="-4.00"></label>
+        <label>Alignment offset (D)<input type="number" id="dlAlign" step="0.5" min="-2" max="2" value="0"></label>
+        <label>Optic zone (mm)<input type="number" id="dlOz" step="0.1" min="5" max="6.2" value="6.0"></label>
+      </div>
+      <p class="hint">Topography-designed five-curve lens; diameters commonly 10.0 / 10.5 / 10.9 mm
+      (custom sizes reported), optic zone 5.0–6.2 mm, Jessen +0.75 D. High/low riding is corrected
+      through the alignment zone in changes of at least 0.50 D. Zone geometry is an approximation.</p>
+    </div>
+
+    <div id="meniconInputs" hidden>
+      <div class="grid">
+        <label>Variant
+          <select id="mnVariant">
+            <option value="bloom-night" selected>Bloom Night</option>
+            <option value="z-night">Z Night</option>
+          </select>
+        </label>
+        <label>Diameter (mm)<input type="number" id="mnDia" step="0.1" min="9.8" max="11.6" value="10.6"></label>
+        <label>Target (D)<input type="number" id="mnTarget" step="0.25" max="0" value="-4.00"></label>
+        <label>Compression factor (D)<input type="number" id="mnCompression" step="0.25" min="0.5" max="1.5" value="0.75"></label>
+      </div>
+      <p class="hint">Tangential periphery calculated from topography (Easyfit); diameter from corneal
+      diameter (HVID − 0.9 mm assumed; 10.6 mm commonly reported), optic zone 6.0 mm, ≈10 µm apical
+      clearance. Bloom Night: myopia to −4.00 D, CE-approved for myopia management; material Menicon Z
+      Dk 163; toric variant for higher corneal astigmatism.</p>
+    </div>
+
+    <div id="genericInputs" hidden>
+      <div class="grid">
+        <label>Base curve radius (mm)<input type="number" id="gnBcR" step="0.01" min="6" max="11" value="8.94"></label>
+        <label>Reverse radius (mm)<input type="number" id="gnRevR" step="0.01" min="5.5" max="10" value="7.76"></label>
+        <label>Alignment radius (mm)<input type="number" id="gnAlignR" step="0.01" min="6" max="11" value="8.18"></label>
+        <label>Peripheral radius (mm)<input type="number" id="gnPerR" step="0.01" min="6" max="14" value="9.85"></label>
+        <label>Optic zone Ø (mm)<input type="number" id="gnBoz" step="0.1" min="4" max="8" value="6.0"></label>
+        <label>Reverse width (mm)<input type="number" id="gnRevW" step="0.1" min="0.2" max="2" value="0.9"></label>
+        <label>Alignment width (mm)<input type="number" id="gnAlignW" step="0.1" min="0.2" max="3" value="1.2"></label>
+        <label>Diameter (mm)<input type="number" id="gnDia" step="0.1" min="9" max="12.5" value="11.0"></label>
+        <label>Target (D)<input type="number" id="gnTarget" step="0.25" max="0" value="-4.00"></label>
+        <label>Jessen factor (D)<input type="number" id="gnJessen" step="0.25" min="0" max="1.5" value="0.75"></label>
+      </div>
+      <p class="hint">Direct zone radii/widths for any other design (GOV, WAVE, Alpha, DRL, …).
+      Peripheral zone takes the remaining width. This is the design contributors can calibrate
+      against contributed cases.</p>
     </div>
 
     <div id="rgpInputs" hidden>
@@ -66,6 +179,11 @@
         <label>Diameter (mm)<input type="number" id="rgpDia" step="0.1" min="8" max="11" value="9.6"></label>
       </div>
       <p class="hint">Simple spherical RGP with a flattened peripheral curve; power output includes the tear lens.</p>
+    </div>
+
+    <p class="hint" id="suggestions"></p>
+    <div class="row">
+      <button type="button" id="applyGuide">Apply suggested starting parameters</button>
     </div>
 
     <h2>Centration</h2>
@@ -109,8 +227,7 @@
     <dl id="powerOut"></dl>
     <h2>Fit assessment vs guide criteria</h2>
     <ul id="checks" class="checks"></ul>
-    <p class="hint">Criteria summarised from the Oculus OCUVIQ dK-4 / dK-4 Toric Quick Fitting Guides
-    (see README). Metrics are read off the simulated tear layer, so treat pass/warn as indicative.</p>
+    <p class="hint" id="guideNote"></p>
   </section>
 </main>
 
