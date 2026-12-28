@@ -65,3 +65,24 @@ dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
 .checks .detail { color: var(--muted); display: block; font-size: 0.83rem; margin-top: 0.15rem; }
 footer { color: var(--muted); font-size: 0.88rem; }
 a { color: var(--accent); }
+textarea {
+  background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 0.45rem 0.5rem; font-size: 0.85rem;
+  width: 100%; min-width: 0; max-width: 100%; font-family: ui-monospace, monospace;
+}
+.dropZone {
+  border: 1.5px dashed var(--border); border-radius: 8px; padding: 0.7rem;
+  margin: 0.5rem 0; font-size: 0.88rem; color: var(--muted);
+}
+.dropZone.dragOver { border-color: var(--accent); color: var(--text); }
+.dropZone .fileBtn { display: inline-flex; }
+.mapGrid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 0.8rem; }
+.mapGrid figure { margin: 0; min-width: 0; }
+.mapGrid figcaption { font-size: 0.82rem; color: var(--muted); margin-top: 0.35rem; }
+.scaleBar { display: block; height: 8px; border-radius: 4px; margin-top: 0.3rem; }
+.elevScale { background: linear-gradient(90deg, #2563eb, #f8fafc, #dc2626); }
+.axialScale { background: linear-gradient(90deg, #1d4ed8, #06b6d4, #22c55e, #eab308, #dc2626); }
+.scaleLabels { display: flex; justify-content: space-between; }
+.checkRow { flex-direction: row; align-items: center; gap: 0.45rem; margin-top: 0.5rem; }
+.checkRow input { width: auto; }
+#topoStatus.error { color: var(--fail); }

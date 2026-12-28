@@ -72,3 +72,7 @@ EOF
 ```
 
 (`pip install jsonschema` if needed; any JSON Schema 2020-12 validator works.)
+
+`sample-topography.csv` is a synthetic (generated, not patient) topography
+grid for trying the import/reconstruction feature; accepted formats are in
+[topography-format.md](topography-format.md). It is not case data.

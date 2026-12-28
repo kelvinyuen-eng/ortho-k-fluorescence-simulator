@@ -411,3 +411,136 @@ test("legacy parameter objects without toric fields load with defaults", () => {
     app.sagDifferenceUm(toricCornea, 8)) < 1e-9);
   assert.ok(app.effectiveMeniconToricUm({ mnDia: 10.6 }, toricCornea) > 0);
 });
+
+/* ---- topography import & reconstruction ---- */
+const synthFit = { flatK: 42.5, steepK: 44.0, axis: 175, ecc: 0.55, x0: 0, y0: 0, z0: 0 };
+function conicSagAt(r, deg) {
+  const th = deg * Math.PI / 180;
+  return app.fittedConicSag(synthFit, r * Math.cos(th), r * Math.sin(th));
+}
+function cartesianText(unit, sign) {
+  const lines = ["x_mm,y_mm,z"];
+  for (let yi = -20; yi <= 20; yi++) for (let xi = -20; xi <= 20; xi++) {
+    const x = xi * 0.25, y = yi * 0.25;
+    if (Math.hypot(x, y) > 5.0) continue;
+    let z = app.fittedConicSag(synthFit, x, y);
+    if (sign === "height") z = -z;
+    lines.push(`${x},${y},${unit === "um" ? (z * 1000).toFixed(1) : z.toFixed(5)}`);
+  }
+  return lines.join("\n");
+}
+
+test("topography cartesian parse: µm, mm and height sign agree", () => {
+  const um = app.parseTopography(cartesianText("um", "sag"), {});
+  const mm = app.parseTopography(cartesianText("mm", "sag"), {});
+  const height = app.parseTopography(cartesianText("um", "height"), { sign: "height" });
+  assert.strictEqual(um.format, "cartesian");
+  assert.strictEqual(um.valueType, "elevation");
+  assert.strictEqual(um.points.length, mm.points.length);
+  const at = (pts) => pts.find((p) => Math.abs(p.x - 3) < 1e-9 && Math.abs(p.y) < 1e-9).z;
+  assert.ok(Math.abs(at(um.points) - at(mm.points)) < 0.001);
+  assert.ok(Math.abs(at(um.points) - at(height.points)) < 0.001);
+  assert.ok(Math.abs(at(um.points) - conicSagAt(3, 0)) < 0.001);
+});
+
+test("topography polar long + polar matrix parse", () => {
+  const lines = ["angle_deg,radius_mm,z_um"];
+  for (let a = 0; a < 360; a += 10) for (let r = 0.5; r <= 5.01; r += 0.5) {
+    lines.push(`${a},${r},${(conicSagAt(r, a) * 1000).toFixed(1)}`);
+  }
+  const polar = app.parseTopography(lines.join("\n"), {});
+  assert.strictEqual(polar.format, "polar-long");
+  const p0 = polar.points.find((p) => Math.abs(p.x - 3) < 0.01 && Math.abs(p.y) < 0.01);
+  assert.ok(Math.abs(p0.z - conicSagAt(3, 0)) < 0.002);
+
+  const matrix = [];
+  for (let i = 0; i < 20; i++) {
+    const r = 0.25 + i * 0.25, row = [];
+    for (let j = 0; j < 36; j++) row.push((conicSagAt(r, j * 10) * 1000).toFixed(1));
+    matrix.push(row.join(","));
+  }
+  const mat = app.parseTopography(matrix.join("\n"),
+    { format: "polar-matrix", firstRadius: 0.25, radiusStep: 0.25, meridianCount: 36 });
+  assert.strictEqual(mat.format, "polar-matrix");
+  assert.strictEqual(mat.points.length, 20 * 36);
+});
+
+test("topography curvature grids reconstruct conic sag (axial <5 µm, tangential <15 µm)", () => {
+  for (const [kind, tolUm] of [["axial", 5], ["tangential", 15]]) {
+    const lines = [`angle_deg,radius_mm,${kind}_power_d`];
+    for (let a = 0; a < 360; a += 5) for (let r = 0.25; r <= 5.01; r += 0.25) {
+      const h = 0.01;
+      const slope = (conicSagAt(r + h, a) - conicSagAt(r - h, a)) / (2 * h);
+      let R;
+      if (kind === "axial") R = r * Math.sqrt(1 + slope * slope) / slope;
+      else {
+        const d2 = (conicSagAt(r + h, a) - 2 * conicSagAt(r, a) + conicSagAt(r - h, a)) / (h * h);
+        R = Math.pow(1 + slope * slope, 1.5) / d2;
+      }
+      lines.push(`${a},${r.toFixed(2)},${(337.5 / R).toFixed(3)}`);
+    }
+    const parsed = app.parseTopography(lines.join("\n"), {});
+    assert.strictEqual(parsed.valueType, kind);
+    const surface = app.reconstructCornea(parsed.points, parsed);
+    let maxErr = 0;
+    for (const r of [1.5, 3, 4.5]) for (let a = 0; a < 360; a += 30) {
+      const th = a * Math.PI / 180;
+      const err = Math.abs(app.surfaceSagXY(surface, r * Math.cos(th), r * Math.sin(th)) -
+        conicSagAt(r, a)) * 1000;
+      maxErr = Math.max(maxErr, err);
+    }
+    assert.ok(maxErr < tolUm, `${kind} max sag error ${maxErr.toFixed(1)} µm`);
+  }
+});
+
+test("synthetic sample reconstruction recovers SimK and simulates", () => {
+  const text = fs.readFileSync(path.join(__dirname, "..", "data/sample-topography.csv"), "utf8");
+  assert.strictEqual(text, app.syntheticTopographyText());
+  const parsed = app.parseTopography(text, { filename: "sample-topography.csv" });
+  const surface = app.reconstructCornea(parsed.points, parsed);
+  const idx = surface.indices;
+  assert.ok(Math.abs(idx.simKFlat - 42.50) <= 0.25, `flat ${idx.simKFlat}`);
+  assert.ok(Math.abs(idx.simKSteep - 44.00) <= 0.25, `steep ${idx.simKSteep}`);
+  const axisErr = Math.min(Math.abs(idx.simKAxis - 175), 180 - Math.abs(idx.simKAxis - 175));
+  assert.ok(axisErr <= 5, `axis ${idx.simKAxis}`);
+  assert.ok(surface.measuredRadius > 4.8 && surface.measuredRadius < 5.4);
+  /* Extrapolation blend continuity: no step >20 µm per 0.01 mm step. */
+  let prev = app.surfaceSagXY(surface, surface.measuredRadius - 0.4, 0);
+  for (let r = surface.measuredRadius - 0.39; r <= surface.measuredRadius + 0.4; r += 0.01) {
+    const z = app.surfaceSagXY(surface, r, 0);
+    assert.ok(Math.abs(z - prev) * 1000 < 20, `step at r=${r.toFixed(2)}`);
+    prev = z;
+  }
+  /* Guide-conformant dK-4 on the imported surface: finite metrics, bearing. */
+  const imported = Object.assign({}, cornea, {
+    flatK: idx.simKFlat, steepK: idx.simKSteep, axis: idx.simKAxis,
+    ecc: idx.ecc, surface
+  });
+  const p = Object.assign({}, base, { design: "dk4", refK: idx.simKFlat, oad: 11.0 });
+  const lens = app.buildLens(p, imported);
+  const field = app.makeTltField(imported, lens, 0, 0);
+  const m = app.profileMetrics(field, lens, 0);
+  assert.ok(isFinite(m.centreTltUm) && isFinite(m.alignmentMeanUm));
+  assert.ok(m.centralBearingMm > 2, `bearing ${m.centralBearingMm}`);
+  assert.ok(m.centreTltUm < 20, `centre ${m.centreTltUm}`);
+});
+
+test("topography malformed and Keratron binary inputs are rejected, not crashed", () => {
+  assert.throws(() => app.parseTopography("hello world\nfoo bar baz\n", {}), /numeric|enough/i);
+  assert.throws(() => app.parseTopography("", {}), /empty/i);
+  assert.throws(() => app.parseTopography("binary", { filename: "exam.XLB" }),
+    /Keratron binary.*sample/i);
+  assert.throws(() => app.parseTopography("a\0b", { filename: "exam.csv" }), /Keratron binary/i);
+  assert.throws(() => app.reconstructCornea([{ x: 0, y: 0, z: 0 }], {}), /Too few/);
+});
+
+test("demo mode unchanged: Kelvin dK-4 case centre 3 µm, bearing 3.76 mm", () => {
+  const kelvin = { flatK: 40, steepK: 41.25, axis: 8, ecc: 0.71, hvid: 12.3,
+    rxSph: -1.75, rxCyl: -0.75, vertex: 10 };
+  const p = Object.assign({}, base, { design: "dk4", refK: 40, target: -2.25,
+    oad: 11.5, jessen: 0.75, cva: 0, ev: -10 });
+  const lens = app.buildLens(p, kelvin);
+  const m = app.profileMetrics(app.makeTltField(kelvin, lens, 0, 0), lens, 0);
+  assert.ok(Math.abs(m.centreTltUm - 3) < 0.6, `centre ${m.centreTltUm}`);
+  assert.ok(Math.abs(m.centralBearingMm - 3.76) < 0.15, `bearing ${m.centralBearingMm}`);
+});

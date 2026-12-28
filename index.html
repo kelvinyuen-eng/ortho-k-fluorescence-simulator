@@ -11,20 +11,87 @@
 <header>
   <h1>Ortho-K / RGP Fluorescence Pattern Simulator</h1>
   <p class="subtitle">Predict the fluorescein pattern before you fit — dK-4, CRT, Euclid, Contex,
-  DreamLens, Menicon and generic ortho-k designs plus simple RGP, over a conic demo cornea, checked
+  DreamLens, Menicon and generic ortho-k designs plus simple RGP, over a conic demo cornea or imported topography, checked
   against published fitting-guide criteria.</p>
   <p class="caveat"><strong>Educational tool, not a medical device.</strong> The lens geometry is a
   reverse-geometry <em>approximation</em> for every design: manufacturers do not publish zone radii or
   sagittal depths, so each design's order parameters are mapped onto model zones with documented
-  assumptions. The alignment/landing baseline is solved from the demo cornea shape (K, eccentricity,
-  diameter) to an alignment “kiss”, with the fitter's deviations (Ref-K step, alignment offset,
-  RZD/LZA, e-value) added on top — a real lab designs from topography, not this conic model.
+  assumptions. The alignment/landing baseline is solved from the corneal shape (demo conic or imported
+  topography) to an alignment “kiss”, with the fitter's deviations (Ref-K step, alignment offset,
+  RZD/LZA, e-value) added on top. Imported topography is reconstructed locally in your browser;
+  beyond the measured radius the surface is fitted-conic extrapolation (hatched).
   Simulated tear-layer thickness is an estimate for learning and pre-fitting discussion,
   never a substitute for on-eye fluorescein assessment and topography.</p>
 </header>
 
 <main>
   <section class="panel inputs" aria-label="Inputs">
+    <h2>Cornea source</h2>
+    <label>Source
+      <select id="corneaSource">
+        <option value="demo" selected>Demo conic (inputs below)</option>
+        <option value="imported">Imported topography</option>
+      </select>
+    </label>
+    <div id="topoImport">
+      <div id="topoDrop" class="dropZone" tabindex="0">
+        Drop a topography text/CSV export here, or
+        <label class="fileBtn">choose file<input type="file" id="topoFile" accept=".csv,.txt,.tsv,.dat,.xlb,.zlb" hidden></label>
+      </div>
+      <label>Paste topography text
+        <textarea id="topoPaste" rows="4" placeholder="x_mm,y_mm,z_um&#10;0.00,0.00,0&#10;…"></textarea>
+      </label>
+      <div class="grid">
+        <label>Format
+          <select id="topoFormat">
+            <option value="auto" selected>Auto-detect</option>
+            <option value="cartesian">Cartesian x, y, value</option>
+            <option value="polar-long">Polar angle, radius, value</option>
+            <option value="polar-matrix">Polar matrix (rings × meridians)</option>
+          </select>
+        </label>
+        <label>Values
+          <select id="topoValueType">
+            <option value="auto" selected>Auto-detect</option>
+            <option value="elevation">Elevation / sag</option>
+            <option value="axial">Axial power (D)</option>
+            <option value="tangential">Tangential power (D)</option>
+            <option value="radius">Radius of curvature (mm)</option>
+          </select>
+        </label>
+        <label>Elevation unit
+          <select id="topoZUnit">
+            <option value="auto" selected>Auto (µm / mm)</option>
+            <option value="um">µm</option>
+            <option value="mm">mm</option>
+          </select>
+        </label>
+        <label>Elevation sign
+          <select id="topoSign">
+            <option value="sag" selected>Sag depth (posterior +)</option>
+            <option value="height">Height (anterior +)</option>
+          </select>
+        </label>
+        <label>Matrix first ring radius (mm)<input type="number" id="topoFirstRadius" step="0.01" min="0" max="3" placeholder="0.25"></label>
+        <label>Matrix ring step (mm)<input type="number" id="topoRadiusStep" step="0.01" min="0.01" max="1" placeholder="0.18"></label>
+        <label>Matrix meridians<input type="number" id="topoMeridians" step="1" min="8" max="720" placeholder="infer"></label>
+      </div>
+      <div class="row">
+        <button type="button" id="topoLoadPaste">Load pasted data</button>
+        <button type="button" id="topoLoadSample">Load synthetic sample</button>
+        <button type="button" id="topoClear">Clear imported</button>
+      </div>
+      <p class="hint" id="topoStatus">No topography imported. Keratron native .XLB/.ZLB files are
+      binary and not yet parseable — export elevation/altimetry (preferred) or axial/tangential
+      curvature as text/CSV from Scout if available. See data/topography-format.md.</p>
+      <dl id="topoIndices"></dl>
+      <p class="hint"><strong>Privacy:</strong> the file is processed locally in your browser;
+      nothing is uploaded. Strip patient identifiers before sharing topography files with anyone.
+      HVID is not measured by topography — keep it set manually below. On import, flat/steep K,
+      axis and e below are auto-filled from the reconstruction for suggestions/checks; editing
+      them does not alter the imported surface.</p>
+    </div>
+
     <h2>Demo cornea &amp; refraction</h2>
     <div class="grid">
       <label>Flat K (D)<input type="number" id="flatK" step="0.25" min="35" max="55" value="42.50"></label>
@@ -259,7 +326,26 @@
     <h3>Tear-layer profile (horizontal meridian)</h3>
     <canvas id="profile" width="520" height="180"></canvas>
     <p class="hint">White ring = lens edge; outer ring = HVID. Profile is tear-layer thickness in µm
-    across the horizontal meridian through the corneal centre.</p>
+    across the horizontal meridian through the corneal centre. With imported topography, the
+    hatched zone beyond the dashed circle is fitted-conic extrapolation past the measured radius.</p>
+    <div id="topoMaps" hidden>
+      <h3>Reconstructed cornea</h3>
+      <div class="mapGrid">
+        <figure>
+          <canvas id="elevMap" width="260" height="260"></canvas>
+          <figcaption>Elevation vs fitted conic (µm)<span class="scaleBar elevScale"></span>
+          <span class="scaleLabels"><span>−60</span><span>0</span><span>+60</span></span></figcaption>
+        </figure>
+        <figure>
+          <canvas id="axialMap" width="260" height="260"></canvas>
+          <figcaption>Axial power (D)<span class="scaleBar axialScale"></span>
+          <span class="scaleLabels"><span>38</span><span>43</span><span>48</span></span></figcaption>
+        </figure>
+      </div>
+      <label class="checkRow"><input type="checkbox" id="overlayLens" checked> Overlay lens edge on maps</label>
+      <p class="hint">Rings at 3 / 5 / 7 mm diameter; dashed circle = measured radius
+      (beyond it, fitted-conic extrapolation). +y is superior.</p>
+    </div>
   </section>
 
   <section class="panel results" aria-label="Results">

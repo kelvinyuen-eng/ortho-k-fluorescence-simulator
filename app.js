@@ -166,6 +166,12 @@ function sphereSag(r, R) { return conicSag(r, R, 0); }
 
 /** Corneal sag (mm, posterior positive) at polar coords (r mm, theta rad). */
 function corneaSag(r, theta, cornea) {
+  /* Imported topography: reconstructed surface overrides the demo conic.
+   * Every caller (seating, solved alignment baselines, sag-difference
+   * estimates, metrics) therefore works on the measured shape. */
+  if (cornea.surface) {
+    return surfaceSagXY(cornea.surface, r * Math.cos(theta), r * Math.sin(theta));
+  }
   var axisRad = (cornea.axis * Math.PI) / 180;
   var s = Math.sin(theta - axisRad);
   var k = cornea.flatK + (cornea.steepK - cornea.flatK) * s * s;
@@ -228,6 +234,639 @@ function buildZones(specs) {
     prevTo = s.to; prevZone = zone;
   });
   return zones;
+}
+
+/* ---------------- corneal topography import & reconstruction ----------------
+ *
+ * Keratron (Optikon Scout/Nova) context: 28 Placido rings × 256 meridians,
+ * analysis radius up to ~5.0–5.5 mm. Its native elevation export in the
+ * literature is binary .XLB/.ZLB with no publicly documented structure, and
+ * the exact Scout text-export layout is unknown until a sample is supplied.
+ * So this importer handles robust generic text formats now, structured so a
+ * Keratron-native parser can slot into parseTopography() later:
+ *   - cartesian elevation: x, y (mm), z sag/elevation (µm or mm)
+ *   - polar long format: angle (deg), radius (mm), value
+ *   - polar matrix: rows = rings, columns = meridians
+ *   - curvature/power grids (axial or tangential, D or mm radius) in any of
+ *     the above layouts, reconstructed by slope integration (approximate;
+ *     elevation import is preferred)
+ * .XLB/.ZLB files are detected and rejected with an explanation rather than
+ * guess-parsed. Everything is processed locally in the browser.
+ *
+ * Coordinates: x right, y up (superior), z = sag depth posterior-positive
+ * in mm after conversion, normalised so sag at the corneal centre is 0.
+ * Sign convention is selectable for elevation-height (anterior-positive)
+ * exports. See data/topography-format.md.
+ */
+
+function topoError(msg) { return new Error(msg); }
+
+function isKeratronBinaryName(name) {
+  return /\.(xlb|zlb)$/i.test(name || "");
+}
+
+/* Split one line into tokens. Decimal commas are only converted when the
+ * delimiter is tab/semicolon/whitespace, where a comma cannot be a field
+ * separator — with comma-delimited files a decimal comma is ambiguous. */
+function topoTokens(line, delim) {
+  var parts = delim === "ws" ? line.trim().split(/\s+/) : line.split(delim);
+  return parts.map(function (t) {
+    t = t.trim().replace(/^"|"$/g, "");
+    if (delim !== "," && /^-?\d+,\d+$/.test(t)) t = t.replace(",", ".");
+    return t;
+  }).filter(function (t) { return t !== ""; });
+}
+function topoNumber(t) {
+  if (t == null) return NaN;
+  var v = parseFloat(String(t).replace(/[^0-9eE+\-.]/g, ""));
+  return isFinite(v) ? v : NaN;
+}
+function isNumericToken(t) {
+  return /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(String(t).trim()) ||
+    /^-?\d+,\d+$/.test(String(t).trim());
+}
+
+/* Recognise a header line and map column roles. Returns null if the line is
+ * not a recognised header. */
+function topoHeaderMap(tokens) {
+  var map = {}, found = 0;
+  tokens.forEach(function (t, i) {
+    var s = t.toLowerCase().replace(/[^a-z]/g, "");
+    if (s === "x" || s === "xmm") map.x = i;
+    else if (s === "y" || s === "ymm") map.y = i;
+    else if (/^(z|zmm|zum|elev|elevation|sag|sagmm|height|altimetry|altitude)$/.test(s)) map.z = i;
+    else if (/^(angle|angledeg|theta|thetadeg|meridian|meridiandeg|phi)$/.test(s)) map.angle = i;
+    else if (/^(r|rmm|radius|radiusmm|ring|ringmm|chord|chordmm)$/.test(s)) map.radius = i;
+    else if (/axial/.test(s)) { map.value = i; map.curvature = "axial"; }
+    else if (/tangential|instantaneous/.test(s)) { map.value = i; map.curvature = "tangential"; }
+    else if (/^(power|powerd|curvature|curvatured|diopters|dioptres|k|kd)$/.test(s)) map.value = i;
+    else if (/^(radiusofcurvature|roc|rocmm|curvatureradius)$/.test(s)) { map.value = i; map.radiusValue = true; }
+    else if (/^(value|val)$/.test(s)) map.value = i;
+    else return;
+    found++;
+  });
+  return found >= 2 ? map : null;
+}
+
+/**
+ * Integrate curvature samples along one meridian into sag points.
+ * samples: [{r, R}] sorted by r, R = local radius of curvature (mm).
+ * Axial (sagittal) radius: slope dz/dr = r / sqrt(R² − r²) exactly, given
+ * R_axial(r). Tangential (meridional) radius: dφ/dr = 1/(R_t·cos φ) with
+ * slope tan φ, integrated numerically. Both are approximations of the true
+ * surface (Placido curvature is itself derived), labelled as such in the UI.
+ */
+function integrateCurvatureMeridian(samples, kind) {
+  var pts = [{ r: 0, z: 0 }];
+  if (!samples.length) return pts;
+  function radiusAt(r) {
+    if (r <= samples[0].r) return samples[0].R;
+    for (var i = 1; i < samples.length; i++) {
+      if (r <= samples[i].r) {
+        var a = samples[i - 1], b = samples[i];
+        var f = (r - a.r) / Math.max(1e-9, b.r - a.r);
+        return a.R + (b.R - a.R) * f;
+      }
+    }
+    return samples[samples.length - 1].R;
+  }
+  var z = 0, phi = 0, prevR = 0;
+  samples.forEach(function (s) {
+    var steps = Math.max(1, Math.ceil((s.r - prevR) / 0.02));
+    var dr = (s.r - prevR) / steps;
+    for (var i = 0; i < steps; i++) {
+      var rMid = prevR + dr * (i + 0.5);
+      var R = radiusAt(rMid);
+      var slope;
+      if (kind === "tangential") {
+        phi += dr / Math.max(1e-6, R * Math.cos(phi));
+        slope = Math.tan(phi);
+      } else {
+        slope = rMid / Math.sqrt(Math.max(0.01, R * R - rMid * rMid));
+      }
+      z += slope * dr;
+    }
+    prevR = s.r;
+    pts.push({ r: s.r, z: z });
+  });
+  return pts;
+}
+
+/* Convert curvature samples [{x,y,angleDeg,r,value}] to sag points. */
+function curvatureToSagPoints(samples, valueType) {
+  var kind = valueType === "tangential" ? "tangential" : "axial";
+  var byAngle = {};
+  samples.forEach(function (s) {
+    var R = valueType === "radius" ? s.value : KERATOMETRIC / s.value;
+    if (!(R > 3 && R < 15) || !(s.r >= 0 && s.r < 7)) return;
+    var key = Math.round(s.angleDeg * 2) / 2; // 0.5° meridian bins
+    (byAngle[key] = byAngle[key] || []).push({ r: s.r, R: R });
+  });
+  var points = [];
+  Object.keys(byAngle).forEach(function (key) {
+    var angle = parseFloat(key), rad = angle * Math.PI / 180;
+    var list = byAngle[key].sort(function (a, b) { return a.r - b.r; });
+    /* Average duplicate radii. */
+    var dedup = [];
+    list.forEach(function (s) {
+      var last = dedup[dedup.length - 1];
+      if (last && Math.abs(last.r - s.r) < 1e-6) { last.R = (last.R + s.R) / 2; }
+      else dedup.push({ r: s.r, R: s.R });
+    });
+    integrateCurvatureMeridian(dedup, kind).forEach(function (p) {
+      if (p.r === 0) return; // centre added once by reconstruction
+      points.push({ x: p.r * Math.cos(rad), y: p.r * Math.sin(rad), z: p.z });
+    });
+  });
+  return points;
+}
+
+/**
+ * Parse topography text into sag points [{x, y, z}] (mm, sag posterior+).
+ * options: {format: auto|cartesian|polar-long|polar-matrix,
+ *           valueType: auto|elevation|axial|tangential|radius,
+ *           zUnit: auto|um|mm, sign: sag|height, filename,
+ *           firstRadius, radiusStep, meridianCount}
+ * Throws Error with a user-facing message on malformed/unsupported input.
+ */
+function parseTopography(text, options) {
+  var opts = options || {};
+  var format = opts.format || "auto";
+  var valueType = opts.valueType || "auto";
+  if (isKeratronBinaryName(opts.filename) || (text && text.indexOf("\0") >= 0)) {
+    throw topoError("This looks like a Keratron binary file (.XLB/.ZLB). That format is " +
+      "proprietary and not publicly documented, so it cannot be parsed reliably yet — " +
+      "a de-identified sample file is needed to reverse-engineer it. Meanwhile, export " +
+      "elevation/altimetry (or axial/tangential curvature) as text/CSV from the Scout " +
+      "software if available and import that instead.");
+  }
+  if (!text || !String(text).trim()) throw topoError("No topography data found (empty input).");
+  var rawLines = String(text).split(/\r?\n/);
+  /* Delimiter: whichever of tab/semicolon/comma appears most in data lines. */
+  var counts = { "\t": 0, ";": 0, ",": 0 };
+  rawLines.slice(0, 60).forEach(function (l) {
+    Object.keys(counts).forEach(function (d) { counts[d] += l.split(d).length - 1; });
+  });
+  var delim = "ws", best = 0;
+  Object.keys(counts).forEach(function (d) { if (counts[d] > best) { best = counts[d]; delim = d; } });
+
+  var header = null, rows = [], warnings = [];
+  rawLines.forEach(function (line) {
+    var t = line.trim();
+    if (!t || t[0] === "#" || t.indexOf("//") === 0) return;
+    var tokens = topoTokens(t, delim);
+    if (!tokens.length) return;
+    var numeric = tokens.filter(isNumericToken).length;
+    if (numeric < tokens.length) {
+      var h = topoHeaderMap(tokens);
+      if (h && !header) { header = h; return; }
+      return; // metadata / unrecognised text line: skip, never store it
+    }
+    rows.push(tokens.map(topoNumber));
+  });
+  if (rows.length < 8) {
+    throw topoError("Could not find enough numeric data rows (" + rows.length +
+      "). Expected cartesian x,y,z rows, polar angle/radius/value rows, or a polar matrix. " +
+      "See data/topography-format.md.");
+  }
+  var cols = Math.max.apply(null, rows.map(function (r) { return r.length; }));
+
+  function detectValueType(values, headerHint) {
+    if (valueType !== "auto") return valueType;
+    if (headerHint) return headerHint;
+    var sorted = values.slice().sort(function (a, b) { return a - b; });
+    var med = sorted[Math.floor(sorted.length / 2)];
+    if (med > 28 && med < 65) return "axial"; // dioptric power, not elevation
+    return "elevation";
+  }
+  function elevationToMm(v, allValues) {
+    var unit = opts.zUnit || "auto";
+    if (unit === "auto") {
+      var maxAbs = Math.max.apply(null, allValues.map(Math.abs));
+      unit = maxAbs > 10 ? "um" : "mm";
+    }
+    var mm = unit === "um" ? v / 1000 : v;
+    return (opts.sign === "height" ? -mm : mm);
+  }
+  function finish(points, fmt, vType) {
+    points = points.filter(function (p) {
+      return isFinite(p.x) && isFinite(p.y) && isFinite(p.z) && Math.hypot(p.x, p.y) < 7.5;
+    });
+    if (points.length < 30) {
+      throw topoError("Only " + points.length + " usable points after parsing — " +
+        "check the format/units settings.");
+    }
+    if (vType !== "elevation") {
+      warnings.push("Curvature import: sag reconstructed by slope integration " +
+        "(approximate). Elevation/altimetry import is preferred where available.");
+    }
+    return { points: points, format: fmt, valueType: vType, warnings: warnings };
+  }
+
+  /* --- polar matrix: rows = rings, columns = meridians --- */
+  var looksMatrix = cols >= 8 && rows.length >= 8 &&
+    rows.every(function (r) { return r.length >= cols - 1; });
+  if (format === "polar-matrix" || (format === "auto" && looksMatrix && !header)) {
+    var matrix = rows.slice();
+    var angles = null, radii = null;
+    /* Optional first row = meridian angles, first column = ring radii. */
+    if (matrix.length > 8 && matrix[0][0] === 0 &&
+        matrix[0][1] > 0 && matrix[0][matrix[0].length - 1] <= 360 &&
+        matrix[1][0] > 0 && matrix[1][0] < 7) {
+      angles = matrix[0].slice(1); matrix = matrix.slice(1);
+      radii = matrix.map(function (r) { return r[0]; });
+      matrix = matrix.map(function (r) { return r.slice(1); });
+    } else if (matrix[0].length === cols && matrix.length > 8 &&
+        matrix.every(function (r, i) { return i === 0 || r[0] > matrix[i - 1][0]; }) &&
+        matrix[1][0] > 0 && matrix[matrix.length - 1][0] < 7 &&
+        opts.firstRadius == null) {
+      /* First column increasing within corneal radii: treat as ring radii
+       * only when the user has not supplied matrix geometry. */
+      radii = matrix.map(function (r) { return r[0]; });
+      matrix = matrix.map(function (r) { return r.slice(1); });
+    }
+    var nMer = opts.meridianCount || (angles ? angles.length : matrix[0].length);
+    if (!radii) {
+      var first = opts.firstRadius != null ? opts.firstRadius : 0.25;
+      var step = opts.radiusStep != null ? opts.radiusStep : 0.18;
+      radii = matrix.map(function (_, i) { return first + i * step; });
+      warnings.push("Polar matrix geometry assumed: first ring radius " + first +
+        " mm, step " + step + " mm, " + nMer + " meridians from 0°. " +
+        "Adjust the matrix settings if your export differs.");
+    }
+    if (!angles) angles = matrix[0].map(function (_, j) { return j * 360 / nMer; });
+    var allVals = [];
+    matrix.forEach(function (r) { r.forEach(function (v) { if (isFinite(v)) allVals.push(v); }); });
+    var mType = detectValueType(allVals, header && header.curvature);
+    var samples = [], points = [];
+    matrix.forEach(function (row, i) {
+      row.forEach(function (v, j) {
+        if (!isFinite(v) || j >= angles.length) return;
+        var rad = angles[j] * Math.PI / 180;
+        if (mType === "elevation") {
+          points.push({ x: radii[i] * Math.cos(rad), y: radii[i] * Math.sin(rad),
+            z: elevationToMm(v, allVals) });
+        } else {
+          samples.push({ angleDeg: angles[j], r: radii[i], value: v });
+        }
+      });
+    });
+    if (mType !== "elevation") points = curvatureToSagPoints(samples, mType);
+    return finish(points, "polar-matrix", mType);
+  }
+
+  /* --- long formats: cartesian or polar, header-mapped or positional --- */
+  var isPolar = format === "polar-long" ||
+    (format === "auto" && header && header.angle != null && header.radius != null);
+  if (format === "auto" && !header && cols === 3) {
+    var c0 = rows.map(function (r) { return r[0]; });
+    var c1 = rows.map(function (r) { return r[1]; });
+    var max0 = Math.max.apply(null, c0), max1 = Math.max.apply(null, c1);
+    var min1 = Math.min.apply(null, c1);
+    /* angle 0–360 + radius 0–7 is polar; x/y both within ±7 is cartesian. */
+    if (max0 > 20 && max1 <= 7 && min1 >= 0) isPolar = true;
+  }
+  var ix = 0, iy = 1, iz = 2;
+  if (header) {
+    if (isPolar) { ix = header.angle; iy = header.radius; iz = header.value != null ? header.value : header.z; }
+    else {
+      ix = header.x != null ? header.x : 0;
+      iy = header.y != null ? header.y : 1;
+      iz = header.z != null ? header.z : (header.value != null ? header.value : 2);
+    }
+  }
+  if (iz == null || iz < 0) throw topoError("Header found but no value column recognised.");
+  var values = rows.map(function (r) { return r[iz]; }).filter(isFinite);
+  var hint = header && header.radiusValue ? "radius" : (header && header.curvature);
+  var vType2 = detectValueType(values, hint);
+  var pts = [], samp = [];
+  rows.forEach(function (r) {
+    var a = r[ix], b = r[iy], v = r[iz];
+    if (!isFinite(a) || !isFinite(b) || !isFinite(v)) return;
+    var x, y, angleDeg, radius;
+    if (isPolar) {
+      angleDeg = ((a % 360) + 360) % 360; radius = b;
+      x = radius * Math.cos(angleDeg * Math.PI / 180);
+      y = radius * Math.sin(angleDeg * Math.PI / 180);
+    } else {
+      x = a; y = b; radius = Math.hypot(x, y);
+      angleDeg = ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+    }
+    if (vType2 === "elevation") pts.push({ x: x, y: y, z: elevationToMm(v, values) });
+    else samp.push({ angleDeg: angleDeg, r: radius, value: v });
+  });
+  if (vType2 !== "elevation") pts = curvatureToSagPoints(samp, vType2);
+  return finish(pts, isPolar ? "polar-long" : "cartesian", vType2);
+}
+
+/* Solve a small dense linear system (Gaussian elimination, partial pivot). */
+function solveLinear(A, b) {
+  var n = b.length, M = A.map(function (row, i) { return row.concat([b[i]]); });
+  for (var c = 0; c < n; c++) {
+    var piv = c;
+    for (var r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    if (Math.abs(M[piv][c]) < 1e-12) return null;
+    var tmp = M[c]; M[c] = M[piv]; M[piv] = tmp;
+    for (var r2 = 0; r2 < n; r2++) {
+      if (r2 === c) continue;
+      var f = M[r2][c] / M[c][c];
+      for (var k = c; k <= n; k++) M[r2][k] -= f * M[c][k];
+    }
+  }
+  return M.map(function (row, i) { return row[n] / row[i]; });
+}
+
+/** Toric-conic sag (mm) at (x, y) for fitted parameters, incl. apex offset
+ *  (x0, y0) and vertical offset z0. Flat meridian along `axis` degrees. */
+function fittedConicSag(fit, x, y) {
+  var dx = x - fit.x0, dy = y - fit.y0;
+  var r = Math.hypot(dx, dy);
+  var s = Math.sin(Math.atan2(dy, dx) - fit.axis * Math.PI / 180);
+  var k = fit.flatK + (fit.steepK - fit.flatK) * s * s;
+  return fit.z0 + conicSag(r, radiusFromK(k), fit.ecc);
+}
+
+/**
+ * Fit a toric conic (flat/steep K, axis, eccentricity, apex offset, z
+ * offset) to sag points by least squares: quadratic-form initialisation
+ * from the central 3 mm, then coordinate-descent refinement on the full
+ * conic. Used for centre fill, extrapolation beyond the measured radius,
+ * derived indices and the elevation-vs-conic map.
+ */
+function fitToricConic(points, measuredRadius) {
+  var central = points.filter(function (p) { return Math.hypot(p.x, p.y) <= 1.6; });
+  if (central.length < 12) central = points;
+  /* z ≈ a x² + b xy + c y² + d x + e y + f */
+  var A = [], bb = [];
+  for (var i = 0; i < 6; i++) { A.push([0, 0, 0, 0, 0, 0]); bb.push(0); }
+  central.forEach(function (p) {
+    var row = [p.x * p.x, p.x * p.y, p.y * p.y, p.x, p.y, 1];
+    for (var i2 = 0; i2 < 6; i2++) {
+      bb[i2] += row[i2] * p.z;
+      for (var j = 0; j < 6; j++) A[i2][j] += row[i2] * row[j];
+    }
+  });
+  var coef = solveLinear(A, bb) || [0.064, 0, 0.066, 0, 0, 0];
+  var a = coef[0], bq = coef[1], c = coef[2];
+  var trace = a + c, disc = Math.sqrt(Math.max(0, (a - c) * (a - c) + bq * bq));
+  var lamMin = (trace - disc) / 2, lamMax = (trace + disc) / 2;
+  /* Eigenvector for lamMin (flatter meridian): direction of flat axis. */
+  var vx = bq, vy = lamMin - a;
+  if (Math.hypot(vx, vy) < 1e-9) { vx = lamMin - c; vy = bq; }
+  if (Math.hypot(vx, vy) < 1e-9) { vx = 1; vy = 0; }
+  var axis = ((Math.atan2(vy, vx) * 180 / Math.PI) % 180 + 180) % 180;
+  var apex = solveLinear([[2 * a, bq], [bq, 2 * c]], [-coef[3], -coef[4]]) || [0, 0];
+  var fit = {
+    flatK: clamp(675 * lamMin, 35, 55), steepK: clamp(675 * lamMax, 35, 56),
+    axis: axis, ecc: 0.5,
+    x0: clamp(apex[0], -1, 1), y0: clamp(apex[1], -1, 1), z0: coef[5]
+  };
+  if (fit.steepK < fit.flatK) fit.steepK = fit.flatK;
+  /* Coordinate descent on subsampled points within the measured radius. */
+  var sample = points.filter(function (p) { return Math.hypot(p.x, p.y) <= measuredRadius + 0.01; });
+  var stride = Math.max(1, Math.floor(sample.length / 1500));
+  sample = sample.filter(function (_, i3) { return i3 % stride === 0; });
+  function rms(f) {
+    var s = 0;
+    sample.forEach(function (p) { var d = fittedConicSag(f, p.x, p.y) - p.z; s += d * d; });
+    return Math.sqrt(s / Math.max(1, sample.length));
+  }
+  var keys = ["flatK", "steepK", "axis", "ecc", "x0", "y0", "z0"];
+  var steps = { flatK: 0.5, steepK: 0.5, axis: 4, ecc: 0.06, x0: 0.08, y0: 0.08, z0: 0.02 };
+  var bounds = { flatK: [32, 58], steepK: [32, 60], axis: [-90, 270], ecc: [0, 0.95],
+    x0: [-1.2, 1.2], y0: [-1.2, 1.2], z0: [-1, 1] };
+  var best = rms(fit);
+  for (var round = 0; round < 60; round++) {
+    var improved = false;
+    keys.forEach(function (key) {
+      [1, -1].forEach(function (dir) {
+        var trial = Object.assign({}, fit);
+        trial[key] = clamp(fit[key] + dir * steps[key], bounds[key][0], bounds[key][1]);
+        var v = rms(trial);
+        if (v < best - 1e-9) { fit = trial; best = v; improved = true; }
+      });
+    });
+    if (!improved) {
+      var done = true;
+      keys.forEach(function (key) { steps[key] *= 0.5; if (steps[key] > 1e-4) done = false; });
+      if (done) break;
+    }
+  }
+  fit.axis = ((fit.axis % 180) + 180) % 180;
+  if (fit.steepK < fit.flatK) {
+    var t = fit.flatK; fit.flatK = fit.steepK; fit.steepK = t;
+    fit.axis = (fit.axis + 90) % 180;
+  }
+  fit.rmsUm = best * 1000;
+  return fit;
+}
+
+var surfaceCounter = 0;
+/**
+ * Reconstruct a corneal surface from sag points:
+ *  - resample onto a polar grid (0.05 mm × 2°) by binning + harmonic fill
+ *    of empty bins (measured bins fixed; centre filled from inner rings /
+ *    fitted conic),
+ *  - blend to the fitted toric conic over 0.5 mm around the measured
+ *    radius and extrapolate with the conic beyond it (lens landing zones
+ *    can exceed the ~5.0–5.5 mm Placido coverage),
+ *  - precompute a Cartesian grid (0.1 mm) so per-pixel tear-layer maths is
+ *    a bilinear lookup, never a search over raw points.
+ * Returns a surface object consumed by surfaceSagXY / corneaSag.
+ */
+function reconstructCornea(points, options) {
+  var opts = options || {};
+  if (!points || points.length < 30) throw topoError("Too few points to reconstruct a cornea.");
+  /* Measured radius: 10th percentile of per-sector (5°) maximum radius, so
+   * square cartesian grids do not overstate coverage at the corners. */
+  var sectorMax = new Array(72).fill(0);
+  points.forEach(function (p) {
+    var r = Math.hypot(p.x, p.y);
+    var s = Math.floor((((Math.atan2(p.y, p.x) * 180 / Math.PI) + 360) % 360) / 5) % 72;
+    if (r > sectorMax[s]) sectorMax[s] = r;
+  });
+  var covered = sectorMax.filter(function (v) { return v > 0; }).sort(function (a, b) { return a - b; });
+  var measuredRadius = covered[Math.floor(covered.length * 0.1)] || 0;
+  if (measuredRadius < 2.5) {
+    throw topoError("Measured coverage radius is only " + measuredRadius.toFixed(2) +
+      " mm — too small to reconstruct (need at least ~2.5 mm).");
+  }
+  var fit = fitToricConic(points, measuredRadius);
+  /* Normalise: sag at the corneal centre = 0. */
+  var zShift = fittedConicSag(fit, 0, 0);
+  fit.z0 -= zShift;
+  var pts = points.map(function (p) { return { x: p.x, y: p.y, z: p.z - zShift }; });
+
+  /* Resample onto the Cartesian cache grid by moving least squares:
+   * local weighted quadratic fit (Gaussian weights, sigma 0.3 mm) over
+   * points within 0.45 mm (expanding to 0.7 mm where sparse), via a
+   * spatial hash. This preserves local slope far better than binning +
+   * diffusion, which flattened the tear-layer gradients. Centre is filled
+   * by the same quadratic extrapolation from inner rings. Beyond the
+   * measured radius the fitted conic takes over, blended over 0.5 mm. */
+  var cell = 0.5, hash = {};
+  /* Subsample very dense exports for the MLS grid (fit/indices keep all). */
+  var mlsStride = Math.max(1, Math.floor(pts.length / 4000));
+  pts.filter(function (_, i) { return i % mlsStride === 0; }).forEach(function (p) {
+    var key = Math.floor(p.x / cell) + "," + Math.floor(p.y / cell);
+    (hash[key] = hash[key] || []).push(p);
+  });
+  function neighbours(x, y, rad) {
+    var out = [];
+    for (var i = Math.floor((x - rad) / cell); i <= Math.floor((x + rad) / cell); i++) {
+      for (var j = Math.floor((y - rad) / cell); j <= Math.floor((y + rad) / cell); j++) {
+        var a = hash[i + "," + j];
+        if (a) a.forEach(function (p) {
+          if (Math.hypot(p.x - x, p.y - y) <= rad) out.push(p);
+        });
+      }
+    }
+    return out;
+  }
+  function mlsSag(x, y) {
+    var nb = neighbours(x, y, 0.45);
+    if (nb.length < 10) nb = neighbours(x, y, 0.7);
+    if (nb.length < 6) return null;
+    if (nb.length > 48) {
+      nb.sort(function (a, b) {
+        return ((a.x - x) * (a.x - x) + (a.y - y) * (a.y - y)) -
+               ((b.x - x) * (b.x - x) + (b.y - y) * (b.y - y));
+      });
+      nb = nb.slice(0, 48);
+    }
+    var A = [], bb = [];
+    for (var i = 0; i < 6; i++) { A.push([0, 0, 0, 0, 0, 0]); bb.push(0); }
+    nb.forEach(function (p) {
+      var dx = p.x - x, dy = p.y - y;
+      var w = Math.exp(-(dx * dx + dy * dy) / (2 * 0.3 * 0.3)) + 1e-6;
+      var row = [1, dx, dy, dx * dx, dx * dy, dy * dy];
+      for (var a = 0; a < 6; a++) {
+        bb[a] += w * row[a] * p.z;
+        for (var b = 0; b < 6; b++) A[a][b] += w * row[a] * row[b];
+      }
+    });
+    var coef = solveLinear(A, bb);
+    return coef ? coef[0] : null;
+  }
+  function blendedSag(x, y) {
+    var r = Math.hypot(x, y);
+    var conic = fittedConicSag(fit, x, y);
+    if (r >= measuredRadius + 0.25) return conic;
+    var measured = mlsSag(x, y);
+    if (measured == null) return conic;
+    if (r <= measuredRadius - 0.25) return measured;
+    var f = (r - (measuredRadius - 0.25)) / 0.5;
+    f = f * f * (3 - 2 * f); // smoothstep blend over 0.5 mm
+    return measured * (1 - f) + conic * f;
+  }
+  /* Cartesian cache grid for fast bilinear lookup. */
+  var extent = 6.5, step = 0.1, n = Math.round(2 * extent / step) + 1;
+  var cart = new Float64Array(n * n);
+  for (var gy = 0; gy < n; gy++) {
+    for (var gx = 0; gx < n; gx++) {
+      cart[gy * n + gx] = blendedSag(-extent + gx * step, -extent + gy * step);
+    }
+  }
+  var surface = {
+    id: ++surfaceCounter, grid: cart, extent: extent, step: step, n: n,
+    measuredRadius: measuredRadius, fitted: fit, pointCount: points.length,
+    format: opts.format || null, valueType: opts.valueType || null,
+    warnings: opts.warnings || []
+  };
+  surface.centralFit = fitToricConic(pts, Math.min(2.5, measuredRadius));
+  surface.indices = derivedIndices(surface, pts);
+  return surface;
+}
+
+/** Sag (mm) of a reconstructed surface at (x, y): bilinear on the cached
+ *  Cartesian grid; fitted-conic extrapolation outside the grid extent. */
+function surfaceSagXY(surface, x, y) {
+  var e = surface.extent, step = surface.step, n = surface.n;
+  if (Math.abs(x) > e || Math.abs(y) > e) return fittedConicSag(surface.fitted, x, y);
+  var fx = clamp((x + e) / step, 0, n - 1.001), fy = clamp((y + e) / step, 0, n - 1.001);
+  var x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+  var g = surface.grid;
+  var v00 = g[y0 * n + x0], v10 = g[y0 * n + x0 + 1];
+  var v01 = g[(y0 + 1) * n + x0], v11 = g[(y0 + 1) * n + x0 + 1];
+  return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+}
+
+/** Axial (sagittal) power (D) at (x, y) from the radial slope of the
+ *  reconstructed surface: R_axial = r·sqrt(1+slope²)/slope. */
+function axialPowerAt(surface, x, y) {
+  var r = Math.hypot(x, y);
+  if (r < 0.2) return (surface.fitted.flatK + surface.fitted.steepK) / 2;
+  var ux = x / r, uy = y / r, h = 0.05;
+  var slope = (surfaceSagXY(surface, x + ux * h, y + uy * h) -
+               surfaceSagXY(surface, x - ux * h, y - uy * h)) / (2 * h);
+  if (slope <= 0.01) return surface.fitted.flatK;
+  var R = r * Math.sqrt(1 + slope * slope) / slope;
+  return KERATOMETRIC / R;
+}
+
+/**
+ * Derived indices: SimK from axial power on the 3 mm zone (r = 1.5 mm,
+ * angularly smoothed), eccentricity + apex offset from the conic fit,
+ * measured coverage, elevation RMS vs fitted conic (irregularity).
+ */
+function derivedIndices(surface, shiftedPoints) {
+  /* SimK: simulated keratometry estimated from a toric-conic fit over the
+   * central 5 mm diameter. Raw axial power at r = 1.5 mm reads ~0.5 D
+   * flatter than apical K on an eccentric cornea and is bump-sensitive;
+   * topographer SimK algorithms likewise estimate apical curvature. */
+  var cf = surface.centralFit || surface.fitted;
+  var flat = cf.flatK, steep = cf.steepK, flatAngle = cf.axis;
+  var fit = surface.fitted;
+  var rms = fit.rmsUm;
+  if (shiftedPoints && shiftedPoints.length) {
+    var s2 = 0, n2 = 0;
+    shiftedPoints.forEach(function (p) {
+      if (Math.hypot(p.x, p.y) > surface.measuredRadius) return;
+      var d = p.z - fittedConicSag(fit, p.x, p.y);
+      s2 += d * d; n2++;
+    });
+    if (n2) rms = Math.sqrt(s2 / n2) * 1000;
+  }
+  return {
+    simKFlat: flat, simKSteep: steep, simKAxis: ((flatAngle % 180) + 180) % 180,
+    ecc: fit.ecc, apexOffsetMm: Math.hypot(fit.x0, fit.y0),
+    apexX: fit.x0, apexY: fit.y0,
+    measuredRadiusMm: surface.measuredRadius,
+    measuredDiameterMm: surface.measuredRadius * 2,
+    rmsVsConicUm: rms, pointCount: surface.pointCount
+  };
+}
+
+/**
+ * Synthetic sample topography (clearly labelled; NOT patient data):
+ * toric conic K 42.50/44.00 axis 175 e 0.55 plus a decentered anterior
+ * bump and mild asymmetry, cartesian x,y,z_um grid to r = 5.25 mm.
+ * The same generator produces data/sample-topography.csv.
+ */
+function syntheticTopographyText() {
+  var fit = { flatK: 42.50, steepK: 44.00, axis: 175, ecc: 0.55, x0: 0, y0: 0, z0: 0 };
+  var lines = [
+    "# SYNTHETIC sample topography - generated, not patient data",
+    "# toric conic K 42.50/44.00 axis 175 e 0.55 + decentered bump/asymmetry",
+    "# x,y in mm (x right, y up); z_um = sag depth posterior-positive, centre = 0",
+    "x_mm,y_mm,z_um"
+  ];
+  for (var yi = -21; yi <= 21; yi++) {
+    for (var xi = -21; xi <= 21; xi++) {
+      var x = xi * 0.25, y = yi * 0.25, r = Math.hypot(x, y);
+      if (r > 5.25) continue;
+      var z = fittedConicSag(fit, x, y);
+      /* Anterior bump (less sag) centred (3.1, -2.0), 20 µm, sigma 0.8:
+       * outside the 3 mm SimK zone so derived SimK still recovers the
+       * underlying conic, but clearly visible on the elevation map. */
+      var d2 = (x - 3.1) * (x - 3.1) + (y + 2.0) * (y + 2.0);
+      z -= 0.020 * Math.exp(-d2 / (2 * 0.8 * 0.8));
+      /* Mild inferior steepening asymmetry. */
+      z += 0.0025 * Math.pow(Math.max(0, -y) / 5.25, 2) * (r / 5.25);
+      lines.push(x.toFixed(2) + "," + y.toFixed(2) + "," + (z * 1000).toFixed(1));
+    }
+  }
+  return lines.join("\n") + "\n";
 }
 
 /*
@@ -1126,6 +1765,11 @@ function readInputs() {
     flatK: num("flatK"), steepK: num("steepK"), axis: num("axis"), ecc: num("ecc"),
     hvid: num("hvid"), rxSph: num("rxSph"), rxCyl: num("rxCyl"), vertex: num("vertex")
   };
+  /* Imported topography overrides the demo conic shape (K/axis/e inputs
+   * remain as derived values for suggestions and checks). */
+  if (document.getElementById("corneaSource").value === "imported" && importedSurface) {
+    cornea.surface = importedSurface;
+  }
   var p = {
     design: val("design"),
     dk4Variant: val("dk4Variant"), refK: num("refK"), target: num("target"), oad: num("oad"),
@@ -1232,7 +1876,7 @@ function drawPattern(canvas, cornea, lens, field, p) {
   var img = ctx.createImageData(W, H);
   for (var py = 0; py < H; py++) {
     for (var px = 0; px < W; px++) {
-      var x = (px - W / 2) / scale, y = (py - H / 2) / scale;
+      var x = (px - W / 2) / scale, y = (H / 2 - py) / scale; // +y superior
       var idx = (py * W + px) * 4;
       var r = Math.hypot(x, y);
       var col;
@@ -1240,17 +1884,33 @@ function drawPattern(canvas, cornea, lens, field, p) {
       else {
         var t = field.tltAt(x, y);
         col = t == null ? [71, 85, 105] : tltColour(t);       // cornea w/o lens vs pattern
+        /* Imported topography: hatch the fitted-conic extrapolation zone
+         * beyond the measured radius so it is never mistaken for data. */
+        if (cornea.surface && r > cornea.surface.measuredRadius) {
+          col = col.map(function (v) { return Math.round(v * 0.55); });
+          if ((px + py) % 9 < 2) col = col.map(function (v) { return Math.min(255, v + 70); });
+        }
       }
       img.data[idx] = col[0]; img.data[idx + 1] = col[1]; img.data[idx + 2] = col[2]; img.data[idx + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
   ctx.strokeStyle = "rgba(226,232,240,0.85)"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.arc(W / 2 + p.decX * scale, H / 2 + p.decY * scale, lens.radius * scale, 0, 2 * Math.PI); ctx.stroke();
+  ctx.beginPath(); ctx.arc(W / 2 + p.decX * scale, H / 2 - p.decY * scale, lens.radius * scale, 0, 2 * Math.PI); ctx.stroke();
+  if (cornea.surface) {
+    ctx.strokeStyle = "rgba(248,250,252,0.75)"; ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, cornea.surface.measuredRadius * scale, 0, 2 * Math.PI); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(248,250,252,0.9)"; ctx.font = "12px system-ui";
+    ctx.fillText("measured " + cornea.surface.measuredRadius.toFixed(1) + " mm",
+      W / 2 + cornea.surface.measuredRadius * scale * 0.72,
+      H / 2 + cornea.surface.measuredRadius * scale * 0.72);
+  }
   ctx.strokeStyle = "rgba(148,163,184,0.6)";
   ctx.beginPath(); ctx.arc(W / 2, H / 2, (cornea.hvid / 2) * scale, 0, 2 * Math.PI); ctx.stroke();
   ctx.fillStyle = "rgba(226,232,240,0.9)"; ctx.font = "12px system-ui";
-  ctx.fillText("lens edge", W / 2 + p.decX * scale + lens.radius * scale * 0.72, H / 2 + p.decY * scale - lens.radius * scale * 0.72);
+  ctx.fillText("lens edge", W / 2 + p.decX * scale + lens.radius * scale * 0.72, H / 2 - p.decY * scale - lens.radius * scale * 0.72);
   ctx.fillText("HVID", W / 2 + (cornea.hvid / 2) * scale * 0.72, H / 2 - (cornea.hvid / 2) * scale * 0.72);
 }
 
@@ -1287,6 +1947,146 @@ function drawProfile(canvas, m, lens, decX) {
   ctx.fillText("+" + xMax.toFixed(1) + " mm", W - 62, H - 8);
 }
 
+
+/* ---- topography import UI state ---- */
+var importedSurface = null;
+var topoMapCache = null;
+
+function topoOptNum(id) {
+  var v = document.getElementById(id).value;
+  return v === "" || v == null ? null : parseFloat(v);
+}
+function loadTopographyText(text, filename, label) {
+  var status = document.getElementById("topoStatus");
+  try {
+    var parsed = parseTopography(text, {
+      filename: filename,
+      format: document.getElementById("topoFormat").value,
+      valueType: document.getElementById("topoValueType").value,
+      zUnit: document.getElementById("topoZUnit").value,
+      sign: document.getElementById("topoSign").value,
+      firstRadius: topoOptNum("topoFirstRadius"),
+      radiusStep: topoOptNum("topoRadiusStep"),
+      meridianCount: topoOptNum("topoMeridians")
+    });
+    var surface = reconstructCornea(parsed.points, parsed);
+    importedSurface = surface;
+    topoMapCache = null;
+    document.getElementById("corneaSource").value = "imported";
+    /* Auto-fill demo inputs from derived indices (HVID stays manual). */
+    var idx = surface.indices;
+    document.getElementById("flatK").value = idx.simKFlat.toFixed(2);
+    document.getElementById("steepK").value = idx.simKSteep.toFixed(2);
+    document.getElementById("axis").value = idx.simKAxis.toFixed(0);
+    document.getElementById("ecc").value = idx.ecc.toFixed(2);
+    status.className = "hint";
+    status.textContent = "Imported " + label + ": " + parsed.format + " / " + parsed.valueType +
+      ", " + surface.pointCount + " points, measured radius " +
+      surface.measuredRadius.toFixed(2) + " mm (fitted-conic extrapolation beyond). " +
+      (surface.warnings.join(" ") || "");
+    render();
+  } catch (e) {
+    status.className = "hint error";
+    status.textContent = e.message;
+  }
+}
+function updateTopoIndices(cornea) {
+  var el = document.getElementById("topoIndices");
+  if (!importedSurface) { el.innerHTML = ""; return; }
+  var idx = importedSurface.indices;
+  var rows = [
+    ["SimK (central fit)", idx.simKFlat.toFixed(2) + " / " + idx.simKSteep.toFixed(2) +
+      " D @ " + idx.simKAxis.toFixed(0) + "°"],
+    ["Eccentricity (fit)", idx.ecc.toFixed(2)],
+    ["Apex offset", idx.apexOffsetMm.toFixed(2) + " mm"],
+    ["Measured diameter", idx.measuredDiameterMm.toFixed(2) + " mm (" +
+      (idx.measuredDiameterMm / cornea.hvid * 100).toFixed(0) + "% of HVID)"],
+    ["Elevation RMS vs conic", idx.rmsVsConicUm.toFixed(1) + " µm"]
+  ];
+  el.innerHTML = rows.map(function (r) {
+    return "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>";
+  }).join("");
+}
+
+function elevColour(um) {
+  var stops = [[-60, [37, 99, 235]], [-25, [147, 197, 253]], [0, [248, 250, 252]],
+    [25, [252, 165, 165]], [60, [220, 38, 38]]];
+  return colourStops(stops, um);
+}
+function axialColour(d) {
+  var stops = [[38, [29, 78, 216]], [40.5, [6, 182, 212]], [43, [34, 197, 94]],
+    [45.5, [234, 179, 8]], [48, [220, 38, 38]]];
+  return colourStops(stops, d);
+}
+function colourStops(stops, v) {
+  if (v <= stops[0][0]) return stops[0][1];
+  for (var i = 1; i < stops.length; i++) {
+    if (v <= stops[i][0]) {
+      var a = stops[i - 1], b = stops[i], f = (v - a[0]) / (b[0] - a[0]);
+      return a[1].map(function (c, k) { return Math.round(c + (b[1][k] - c) * f); });
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+/* Elevation (vs fitted conic) + axial power maps. Base images are cached
+ * per surface; rings/lens overlay are redrawn each render. */
+function drawTopoMaps(cornea, lens, p) {
+  var wrap = document.getElementById("topoMaps");
+  if (!cornea.surface) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  var surface = cornea.surface, viewR = 6.2;
+  if (!topoMapCache || topoMapCache.id !== surface.id) {
+    topoMapCache = { id: surface.id, elev: null, axial: null };
+    [["elev", function (x, y) {
+        return elevColour(-(surfaceSagXY(surface, x, y) -
+          fittedConicSag(surface.fitted, x, y)) * 1000);
+      }],
+     ["axial", function (x, y) { return axialColour(axialPowerAt(surface, x, y)); }]]
+    .forEach(function (pair) {
+      var c = document.createElement("canvas"); c.width = 260; c.height = 260;
+      var ctx = c.getContext("2d"), scale = 130 / viewR;
+      var img = ctx.createImageData(260, 260);
+      for (var py = 0; py < 260; py++) {
+        for (var px = 0; px < 260; px++) {
+          var x = (px - 130) / scale, y = (130 - py) / scale;
+          var r = Math.hypot(x, y), idx = (py * 260 + px) * 4, col;
+          if (r > viewR) col = [30, 41, 59];
+          else {
+            col = pair[1](x, y);
+            if (r > surface.measuredRadius) {
+              col = col.map(function (v) { return Math.round(v * 0.45); });
+            }
+          }
+          img.data[idx] = col[0]; img.data[idx + 1] = col[1];
+          img.data[idx + 2] = col[2]; img.data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      topoMapCache[pair[0]] = c;
+    });
+  }
+  [["elevMap", topoMapCache.elev], ["axialMap", topoMapCache.axial]].forEach(function (pair) {
+    var canvas = document.getElementById(pair[0]);
+    var ctx = canvas.getContext("2d"), scale = 130 / viewR;
+    ctx.drawImage(pair[1], 0, 0);
+    ctx.strokeStyle = "rgba(15,23,42,0.55)"; ctx.lineWidth = 1;
+    [1.5, 2.5, 3.5].forEach(function (r) {
+      ctx.beginPath(); ctx.arc(130, 130, r * scale, 0, 2 * Math.PI); ctx.stroke();
+    });
+    ctx.strokeStyle = "rgba(248,250,252,0.9)"; ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(130, 130, surface.measuredRadius * scale, 0, 2 * Math.PI); ctx.stroke();
+    ctx.setLineDash([]);
+    if (document.getElementById("overlayLens").checked) {
+      ctx.strokeStyle = "rgba(15,23,42,0.95)"; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(130 + p.decX * scale, 130 - p.decY * scale, lens.radius * scale, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+  });
+}
+
 function render() {
   var inp = readInputs(), cornea = inp.cornea, p = inp.p;
   /* Second-meridian inputs only apply to toric variants. */
@@ -1311,6 +2111,15 @@ function render() {
 
   drawPattern(document.getElementById("pattern"), cornea, lens, field, p);
   drawProfile(document.getElementById("profile"), m, lens, p.decX);
+  drawTopoMaps(cornea, lens, p);
+  updateTopoIndices(cornea);
+  if (cornea.surface) {
+    document.getElementById("guideNote").textContent +=
+      " Cornea: imported topography (measured radius " +
+      cornea.surface.measuredRadius.toFixed(2) + " mm; fitted-conic extrapolation beyond, hatched)" +
+      (lens.radius > cornea.surface.measuredRadius
+        ? " — lens landing extends past measured data, treat edge assessment with caution." : ".");
+  }
 
   document.getElementById("powerOut").innerHTML = powerOutputs(p, cornea, lens)
     .map(function (r) { return "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>"; }).join("");
@@ -1347,6 +2156,8 @@ function legacyDesign(s) {
 }
 function applyState(s) {
   if (!s) return;
+  /* Parameter sets store demo-conic inputs; loading one returns to demo. */
+  document.getElementById("corneaSource").value = "demo";
   var design = legacyDesign(s);
   setDesign(DESIGNS.indexOf(design) >= 0 ? design : "dk4");
   /* Second-meridian fields absent in older saved sets default to
@@ -1443,6 +2254,43 @@ function init() {
     f.text().then(function (t) { applyState(JSON.parse(t)); })
       .catch(function () { alert("Could not parse that JSON file."); });
   });
+  document.getElementById("topoFile").addEventListener("change", function (ev) {
+    var f = ev.target.files[0]; if (!f) return;
+    f.text().then(function (t) { loadTopographyText(t, f.name, f.name); })
+      .catch(function () {
+        var st = document.getElementById("topoStatus");
+        st.className = "hint error"; st.textContent = "Could not read that file.";
+      });
+  });
+  var drop = document.getElementById("topoDrop");
+  ["dragover", "dragenter"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("dragOver"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("dragOver"); });
+  });
+  drop.addEventListener("drop", function (e) {
+    var f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) {
+      f.text().then(function (t) { loadTopographyText(t, f.name, f.name); });
+    } else if (e.dataTransfer.getData("text")) {
+      loadTopographyText(e.dataTransfer.getData("text"), "", "dropped text");
+    }
+  });
+  document.getElementById("topoLoadPaste").addEventListener("click", function () {
+    loadTopographyText(document.getElementById("topoPaste").value, "", "pasted data");
+  });
+  document.getElementById("topoLoadSample").addEventListener("click", function () {
+    loadTopographyText(syntheticTopographyText(), "sample-topography.csv",
+      "synthetic sample (not patient data)");
+  });
+  document.getElementById("topoClear").addEventListener("click", function () {
+    importedSurface = null; topoMapCache = null;
+    document.getElementById("corneaSource").value = "demo";
+    var st = document.getElementById("topoStatus");
+    st.className = "hint"; st.textContent = "Imported topography cleared; demo conic in use.";
+    render();
+  });
   setDesign(document.getElementById("design").value || "dk4");
   refreshSetList();
   render();
@@ -1475,6 +2323,11 @@ if (typeof module !== "undefined" && module.exports) {
     buildLens: buildLens,
     makeTltField: makeTltField, profileMetrics: profileMetrics,
     assess: assess, powerOutputs: powerOutputs, legacyDesign: legacyDesign,
+    parseTopography: parseTopography, reconstructCornea: reconstructCornea,
+    surfaceSagXY: surfaceSagXY, axialPowerAt: axialPowerAt,
+    fitToricConic: fitToricConic, fittedConicSag: fittedConicSag,
+    syntheticTopographyText: syntheticTopographyText,
+    isKeratronBinaryName: isKeratronBinaryName,
     solveAlignmentPower: solveAlignmentPower
   };
 }

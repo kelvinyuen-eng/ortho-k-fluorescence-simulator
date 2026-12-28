@@ -33,6 +33,15 @@ python3 -m http.server 8000
 
 - **Demo cornea**: flat/steep K, flat axis, eccentricity, HVID, spectacle Rx
   with vertex-distance conversion.
+- **Imported topography**: reconstruct the corneal surface from a text/CSV
+  export (cartesian or polar elevation; axial/tangential curvature grids
+  via slope integration) and simulate on the measured shape, with
+  elevation/axial maps, derived SimK/e/apex/coverage indices, and
+  fitted-conic extrapolation (hatched) beyond the measured radius.
+  Keratron native .XLB/.ZLB binary files are detected but not yet
+  parseable — a de-identified sample is needed. Formats, sign conventions
+  and Keratron export guidance: [data/topography-format.md](data/topography-format.md).
+  A labelled synthetic sample is in `data/sample-topography.csv`.
 - **Design selector**: each ortho-k design with its own order parameters,
   diameter rule, fit checks and adjustment guidance (table below), plus a
   generic custom design with direct zone radii/widths and an RGP mode
@@ -50,14 +59,22 @@ python3 -m http.server 8000
 
 ## Model description and limitations
 
-- Cornea: toric conic; apical radius `R = 337.5 / K` per meridian, K varying
-  sinusoidally between flat and steep meridians, single eccentricity.
+- Cornea: toric conic demo (apical radius `R = 337.5 / K` per meridian, K
+  varying sinusoidally between flat and steep meridians, single
+  eccentricity), or a reconstructed imported surface: moving-least-squares
+  resampling of the measured points onto a 0.1 mm grid, fitted toric conic
+  for centre fill and extrapolation beyond the measured radius (0.5 mm
+  blend, hatched in the pattern). Seating, solved alignment baselines,
+  metrics and decentration all read the same `corneaSag()` surface, so
+  every design works unchanged on imported shape. Curvature-grid import
+  integrates slope along each meridian (axial exact given R_axial(r);
+  tangential via dφ/dr = 1/(R_t·cos φ)) and is labelled approximate.
 - Ortho-k lens: spherical (or, for CRT/Menicon landing zones, linear tangent)
   zones joined continuously. Zone powers/widths are derived from each
   design's order parameters with offsets documented per builder in
   `app.js`. **These offsets are assumptions, not manufacturer data.**
   The alignment/landing *baseline* is not a fixed offset: it is solved
-  from the demo cornea shape (K, eccentricity, diameter, base zone) so
+  from the corneal shape (demo conic or imported surface; K, eccentricity, diameter, base zone) so
   the alignment zone lands with a thin “kiss” clearance (≈9 µm raw) for a
   guide-conformant order, and the fitter's deviation is added on top
   (dK-4 Ref-K − flat K; Euclid/DreamLens alignment offset; Contex
