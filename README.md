@@ -33,14 +33,18 @@ python3 -m http.server 8000
 
 - **Demo cornea**: flat/steep K, flat axis, eccentricity, HVID, spectacle Rx
   with vertex-distance conversion.
-- **Imported topography**: reconstruct the corneal surface from a text/CSV
-  export (cartesian or polar elevation; axial/tangential curvature grids
-  via slope integration) and simulate on the measured shape, with
-  elevation/axial maps, derived SimK/e/apex/coverage indices, and
-  fitted-conic extrapolation (hatched) beyond the measured radius.
-  Keratron native .XLB/.ZLB binary files are detected but not yet
-  parseable — a de-identified sample is needed. Formats, sign conventions
-  and Keratron export guidance: [data/topography-format.md](data/topography-format.md).
+- **Imported topography**: reconstruct the corneal surface and simulate on
+  the measured shape, with elevation/axial maps, derived
+  SimK/e/apex/coverage indices, and fitted-conic extrapolation (hatched)
+  beyond the measured radius. Sources: Keratron Scout binary elevation
+  (drop the `.ZLB` file together with its companion `.XLB` for per-point
+  radii; in Scout, right-click a processed map → **Output binary data**,
+  which writes silently to the export folder), or text/CSV exports
+  (cartesian or polar elevation; axial/tangential curvature grids via
+  slope integration). Everything is processed locally in the browser.
+  Formats, sign conventions and export guidance:
+  [data/topography-format.md](data/topography-format.md); offline decoders
+  and extractors are in [tools/](tools/README.md).
   A labelled synthetic sample is in `data/sample-topography.csv`.
 - **Design selector**: each ortho-k design with its own order parameters,
   diameter rule, fit checks and adjustment guidance (table below), plus a

@@ -529,9 +529,64 @@ test("topography malformed and Keratron binary inputs are rejected, not crashed"
   assert.throws(() => app.parseTopography("hello world\nfoo bar baz\n", {}), /numeric|enough/i);
   assert.throws(() => app.parseTopography("", {}), /empty/i);
   assert.throws(() => app.parseTopography("binary", { filename: "exam.XLB" }),
-    /Keratron binary.*sample/i);
+    /Keratron binary.*\.ZLB/i);
   assert.throws(() => app.parseTopography("a\0b", { filename: "exam.csv" }), /Keratron binary/i);
   assert.throws(() => app.reconstructCornea([{ x: 0, y: 0, z: 0 }], {}), /Too few/);
+});
+
+/* Synthetic Keratron .ZLB/.XLB buffers from the known conic (no patient data):
+ * 6-byte header + 29 blocks x 256 float32-LE, elevation height-sign mm,
+ * XLB per-point radii with a small meridian wobble, some missing points. */
+function syntheticKeratronBuffers() {
+  const radii = [0, 0.170, 0.337, 0.506, 0.678, 0.848, 1.020, 1.202, 1.382,
+    1.555, 1.731, 1.911, 2.094, 2.274, 2.452, 2.631, 2.815, 3.002, 3.188,
+    3.394, 3.577, 3.769, 3.960, 4.152, 4.342, 4.526, 4.709, 4.875, 5.002];
+  const mk = (tail) => {
+    const buf = new ArrayBuffer(6 + 29 * 256 * 4 + tail);
+    const v = new DataView(buf);
+    v.setUint32(0, 610, true); v.setUint16(4, 0x41E0, true);
+    return [buf, v];
+  };
+  const [zlb, zv] = mk(0), [xlb, xv] = mk(8);
+  let missing = 0;
+  for (let ring = 0; ring < 29; ring++) {
+    for (let mer = 0; mer < 256; mer++) {
+      const idx = ring * 256 + mer, off = 6 + idx * 4, deg = mer * 360 / 256;
+      const r = ring === 0 ? 0 : radii[ring] * (1 + 0.01 * Math.cos(2 * deg * Math.PI / 180));
+      xv.setFloat32(off, r, true);
+      if (ring > 25 && mer % 3 === 0) { zv.setFloat32(off, 0, true); missing++; }
+      else zv.setFloat32(off, ring === 0 ? 0 : -conicSagAt(r, deg), true);
+    }
+  }
+  return { zlb, xlb, missing };
+}
+
+test("Keratron .ZLB + .XLB parse and reconstruction recovers SimK", () => {
+  const { zlb, xlb, missing } = syntheticKeratronBuffers();
+  const parsed = app.parseKeratronZlb(zlb, xlb);
+  assert.strictEqual(parsed.format, "keratron-zlb");
+  assert.strictEqual(parsed.radiiSource, "xlb");
+  assert.strictEqual(parsed.missingCount, missing);
+  assert.strictEqual(parsed.points.length, 1 + 28 * 256 - missing);
+  const surface = app.reconstructCornea(parsed.points, parsed);
+  const idx = surface.indices;
+  assert.ok(Math.abs(idx.simKFlat - 42.50) <= 0.25, `flat ${idx.simKFlat}`);
+  assert.ok(Math.abs(idx.simKSteep - 44.00) <= 0.25, `steep ${idx.simKSteep}`);
+  const axisErr = Math.min(Math.abs(idx.simKAxis - 175), 180 - Math.abs(idx.simKAxis - 175));
+  assert.ok(axisErr <= 5, `axis ${idx.simKAxis}`);
+  assert.ok(surface.measuredRadius > 4.6 && surface.measuredRadius < 5.3);
+});
+
+test("Keratron .ZLB without .XLB uses median radii; malformed rejected", () => {
+  const { zlb } = syntheticKeratronBuffers();
+  const parsed = app.parseKeratronZlb(zlb, null);
+  assert.strictEqual(parsed.radiiSource, "median");
+  assert.ok(parsed.warnings.join(" ").includes(".XLB"));
+  assert.throws(() => app.parseKeratronZlb(new ArrayBuffer(100), null), /too small/i);
+  const bad = zlb.slice(0);
+  new DataView(bad).setUint16(4, 0x1234, true);
+  assert.throws(() => app.parseKeratronZlb(bad, null), /header marker/i);
+  assert.throws(() => app.parseKeratronZlb(zlb, new ArrayBuffer(10)), /companion.*too small/i);
 });
 
 test("demo mode unchanged: Kelvin dK-4 case centre 3 µm, bearing 3.76 mm", () => {

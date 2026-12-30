@@ -35,8 +35,9 @@
     </label>
     <div id="topoImport">
       <div id="topoDrop" class="dropZone" tabindex="0">
-        Drop a topography text/CSV export here, or
-        <label class="fileBtn">choose file<input type="file" id="topoFile" accept=".csv,.txt,.tsv,.dat,.xlb,.zlb" hidden></label>
+        Drop a Keratron .ZLB + companion .XLB (together) or a topography
+        text/CSV export here, or
+        <label class="fileBtn">choose files<input type="file" id="topoFile" accept=".csv,.txt,.tsv,.dat,.xlb,.zlb" multiple hidden></label>
       </div>
       <label>Paste topography text
         <textarea id="topoPaste" rows="4" placeholder="x_mm,y_mm,z_um&#10;0.00,0.00,0&#10;…"></textarea>
@@ -81,9 +82,10 @@
         <button type="button" id="topoLoadSample">Load synthetic sample</button>
         <button type="button" id="topoClear">Clear imported</button>
       </div>
-      <p class="hint" id="topoStatus">No topography imported. Keratron native .XLB/.ZLB files are
-      binary and not yet parseable — export elevation/altimetry (preferred) or axial/tangential
-      curvature as text/CSV from Scout if available. See data/topography-format.md.</p>
+      <p class="hint" id="topoStatus">No topography imported. Keratron Scout: right-click a
+      processed map → Output binary data (writes silently to the export folder), then drop the
+      .ZLB elevation file together with its companion .XLB here. Text/CSV elevation or
+      axial/tangential curvature exports also work. See data/topography-format.md.</p>
       <dl id="topoIndices"></dl>
       <p class="hint"><strong>Privacy:</strong> the file is processed locally in your browser;
       nothing is uploaded. Strip patient identifiers before sharing topography files with anyone.

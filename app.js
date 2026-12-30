@@ -238,20 +238,18 @@ function buildZones(specs) {
 
 /* ---------------- corneal topography import & reconstruction ----------------
  *
- * Keratron (Optikon Scout/Nova) context: 28 Placido rings × 256 meridians,
- * analysis radius up to ~5.0–5.5 mm. Its native elevation export in the
- * literature is binary .XLB/.ZLB with no publicly documented structure, and
- * the exact Scout text-export layout is unknown until a sample is supplied.
- * So this importer handles robust generic text formats now, structured so a
- * Keratron-native parser can slot into parseTopography() later:
+ * Keratron (Optikon Scout/Piccolo/Nova) context: 28 Placido rings × 256
+ * meridians, analysis radius ~5.0 mm. The native binary elevation export
+ * (.ZLB, with companion .XLB per-point radii) was verified against a real
+ * Scout 5.1.0 export on 2026-12-30 and is parsed by parseKeratronZlb()
+ * below. Generic text formats are also handled:
  *   - cartesian elevation: x, y (mm), z sag/elevation (µm or mm)
  *   - polar long format: angle (deg), radius (mm), value
  *   - polar matrix: rows = rings, columns = meridians
  *   - curvature/power grids (axial or tangential, D or mm radius) in any of
  *     the above layouts, reconstructed by slope integration (approximate;
  *     elevation import is preferred)
- * .XLB/.ZLB files are detected and rejected with an explanation rather than
- * guess-parsed. Everything is processed locally in the browser.
+ * Everything is processed locally in the browser; nothing is uploaded.
  *
  * Coordinates: x right, y up (superior), z = sag depth posterior-positive
  * in mm after conversion, normalised so sag at the corneal centre is 0.
@@ -263,6 +261,82 @@ function topoError(msg) { return new Error(msg); }
 
 function isKeratronBinaryName(name) {
   return /\.(xlb|zlb)$/i.test(name || "");
+}
+
+/* Keratron Scout binary elevation (.ZLB) + radial-distance companion (.XLB),
+ * verified 2026-12-30 against a real Scout 5.1.0 export (Piccolo):
+ * 6-byte header (uint32-LE, 610 for .ZLB/.XLB; uint16 0x41E0), then
+ * 29 blocks × 256 float32-LE ring-major (block 0 = centre, blocks 1–28 =
+ * Placido rings). .ZLB values are elevation in mm, height sign (0 at apex,
+ * negative peripherally; sag = −value); .XLB values are each point's radial
+ * distance in mm (+2 trailing float32). 0.0 = missing. Meridian angle =
+ * index × 360/256°, counter-clockwise. Without a companion .XLB the median
+ * ring radii from the verified export are used. OD/OS mirroring has only
+ * been checked on an OD sample. */
+var KERATRON_BLOCKS = 29, KERATRON_MERIDIANS = 256, KERATRON_HEADER = 6;
+var KERATRON_MEDIAN_RADII = [0, 0.170, 0.337, 0.506, 0.678, 0.848, 1.020,
+  1.202, 1.382, 1.555, 1.731, 1.911, 2.094, 2.274, 2.452, 2.631, 2.815,
+  3.002, 3.188, 3.394, 3.577, 3.769, 3.960, 4.152, 4.342, 4.526, 4.709,
+  4.875, 5.002];
+
+function keratronGrid(buffer, label) {
+  var expect = KERATRON_HEADER + KERATRON_BLOCKS * KERATRON_MERIDIANS * 4;
+  if (!buffer || typeof buffer.byteLength !== "number") {
+    throw topoError(label + ": no binary data received.");
+  }
+  if (buffer.byteLength < expect) {
+    throw topoError(label + " is " + buffer.byteLength + " bytes — too small for a " +
+      "Keratron binary map (expected at least " + expect + " bytes: 6-byte header + " +
+      "29×256 float32). The file may be truncated or not a Scout binary export.");
+  }
+  var view = new DataView(buffer);
+  if (view.getUint16(4, true) !== 0x41E0) {
+    throw topoError(label + " does not have the Keratron binary header marker " +
+      "(uint16 0x41E0 at offset 4). It may not be a Scout .ZLB/.XLB export.");
+  }
+  var grid = new Float32Array(KERATRON_BLOCKS * KERATRON_MERIDIANS);
+  for (var i = 0; i < grid.length; i++) {
+    grid[i] = view.getFloat32(KERATRON_HEADER + i * 4, true);
+  }
+  return grid;
+}
+
+/**
+ * Parse a Keratron .ZLB elevation buffer (optional .XLB radii buffer) into
+ * sag points [{x, y, z}] mm, same shape parseTopography returns.
+ */
+function parseKeratronZlb(zlbBuffer, xlbBuffer) {
+  var elev = keratronGrid(zlbBuffer, ".ZLB elevation file");
+  var radii = xlbBuffer ? keratronGrid(xlbBuffer, ".XLB companion file") : null;
+  var points = [{ x: 0, y: 0, z: 0 }], missing = 0;
+  for (var ring = 1; ring < KERATRON_BLOCKS; ring++) {
+    for (var mer = 0; mer < KERATRON_MERIDIANS; mer++) {
+      var idx = ring * KERATRON_MERIDIANS + mer;
+      var v = elev[idx];
+      if (v === 0 || !isFinite(v)) { missing++; continue; }
+      var r = radii ? radii[idx] : KERATRON_MEDIAN_RADII[ring];
+      if (!(r > 0 && r < 7) || !isFinite(r)) { missing++; continue; }
+      var sag = -v;
+      if (!(sag > -0.5 && sag < 4)) { missing++; continue; }
+      var th = mer * 2 * Math.PI / KERATRON_MERIDIANS;
+      points.push({ x: r * Math.cos(th), y: r * Math.sin(th), z: sag });
+    }
+  }
+  if (points.length < 500) {
+    throw topoError("Only " + points.length + " valid elevation points in the .ZLB " +
+      "file — too few to reconstruct. Check it is the elevation export for a " +
+      "processed map, not a power (.ALB/.TLB) or radii (.XLB) file.");
+  }
+  var warnings = [];
+  if (!radii) {
+    warnings.push("No companion .XLB supplied: median ring radii used — " +
+      "axis/SimK can distort; drop the matching .XLB together with the .ZLB " +
+      "for per-point radii.");
+  }
+  if (missing) warnings.push(missing + " missing/occluded points omitted.");
+  return { points: points, format: "keratron-zlb", valueType: "elevation",
+    warnings: warnings, missingCount: missing,
+    radiiSource: radii ? "xlb" : "median" };
 }
 
 /* Split one line into tokens. Decimal commas are only converted when the
@@ -394,11 +468,10 @@ function parseTopography(text, options) {
   var format = opts.format || "auto";
   var valueType = opts.valueType || "auto";
   if (isKeratronBinaryName(opts.filename) || (text && text.indexOf("\0") >= 0)) {
-    throw topoError("This looks like a Keratron binary file (.XLB/.ZLB). That format is " +
-      "proprietary and not publicly documented, so it cannot be parsed reliably yet — " +
-      "a de-identified sample file is needed to reverse-engineer it. Meanwhile, export " +
-      "elevation/altimetry (or axial/tangential curvature) as text/CSV from the Scout " +
-      "software if available and import that instead.");
+    throw topoError("This is a Keratron binary file. Drop the .ZLB elevation file " +
+      "(ideally together with its companion .XLB) onto the import box as a file — " +
+      "pasting or reading it as text will not work. In Scout: right-click a " +
+      "processed map → Output binary data (it writes silently to the export folder).");
   }
   if (!text || !String(text).trim()) throw topoError("No topography data found (empty input).");
   var rawLines = String(text).split(/\r?\n/);
@@ -1956,8 +2029,31 @@ function topoOptNum(id) {
   var v = document.getElementById(id).value;
   return v === "" || v == null ? null : parseFloat(v);
 }
-function loadTopographyText(text, filename, label) {
+function applyParsedTopography(parsed, label) {
   var status = document.getElementById("topoStatus");
+  var surface = reconstructCornea(parsed.points, parsed);
+  importedSurface = surface;
+  topoMapCache = null;
+  document.getElementById("corneaSource").value = "imported";
+  /* Auto-fill demo inputs from derived indices (HVID stays manual). */
+  var idx = surface.indices;
+  document.getElementById("flatK").value = idx.simKFlat.toFixed(2);
+  document.getElementById("steepK").value = idx.simKSteep.toFixed(2);
+  document.getElementById("axis").value = idx.simKAxis.toFixed(0);
+  document.getElementById("ecc").value = idx.ecc.toFixed(2);
+  status.className = "hint";
+  status.textContent = "Imported " + label + ": " + parsed.format + " / " + parsed.valueType +
+    ", " + surface.pointCount + " points, measured radius " +
+    surface.measuredRadius.toFixed(2) + " mm (fitted-conic extrapolation beyond). " +
+    ((parsed.warnings || []).concat(surface.warnings || []).join(" ") || "");
+  render();
+}
+function topoLoadError(e) {
+  var status = document.getElementById("topoStatus");
+  status.className = "hint error";
+  status.textContent = e && e.message ? e.message : "Could not read that file.";
+}
+function loadTopographyText(text, filename, label) {
   try {
     var parsed = parseTopography(text, {
       filename: filename,
@@ -1969,25 +2065,42 @@ function loadTopographyText(text, filename, label) {
       radiusStep: topoOptNum("topoRadiusStep"),
       meridianCount: topoOptNum("topoMeridians")
     });
-    var surface = reconstructCornea(parsed.points, parsed);
-    importedSurface = surface;
-    topoMapCache = null;
-    document.getElementById("corneaSource").value = "imported";
-    /* Auto-fill demo inputs from derived indices (HVID stays manual). */
-    var idx = surface.indices;
-    document.getElementById("flatK").value = idx.simKFlat.toFixed(2);
-    document.getElementById("steepK").value = idx.simKSteep.toFixed(2);
-    document.getElementById("axis").value = idx.simKAxis.toFixed(0);
-    document.getElementById("ecc").value = idx.ecc.toFixed(2);
-    status.className = "hint";
-    status.textContent = "Imported " + label + ": " + parsed.format + " / " + parsed.valueType +
-      ", " + surface.pointCount + " points, measured radius " +
-      surface.measuredRadius.toFixed(2) + " mm (fitted-conic extrapolation beyond). " +
-      (surface.warnings.join(" ") || "");
-    render();
-  } catch (e) {
-    status.className = "hint error";
-    status.textContent = e.message;
+    applyParsedTopography(parsed, label);
+  } catch (e) { topoLoadError(e); }
+}
+/* File import: Keratron .ZLB (+ optional companion .XLB dropped/selected
+ * together) is parsed as binary; anything else as topography text. */
+function loadTopographyFiles(fileList) {
+  var files = Array.prototype.slice.call(fileList || []);
+  if (!files.length) return;
+  var zlb = null, xlb = null, other = null;
+  files.forEach(function (f) {
+    if (/\.zlb$/i.test(f.name)) zlb = f;
+    else if (/\.xlb$/i.test(f.name)) xlb = f;
+    else other = other || f;
+  });
+  if (zlb) {
+    var reads = [zlb.arrayBuffer()];
+    if (xlb) reads.push(xlb.arrayBuffer());
+    Promise.all(reads).then(function (bufs) {
+      try {
+        var parsed = parseKeratronZlb(bufs[0], bufs[1] || null);
+        applyParsedTopography(parsed,
+          zlb.name + (xlb ? " + " + xlb.name : " (no .XLB companion)"));
+      } catch (e) { topoLoadError(e); }
+    }).catch(topoLoadError);
+  } else if (xlb) {
+    topoLoadError(topoError("That is the .XLB radial-distance companion on its own. " +
+      "Drop the matching .ZLB elevation file together with it."));
+  } else if (other) {
+    if (/\.(alb|tlb|rad|pup|prc|vid|cal|pat|mdb|tms)$/i.test(other.name)) {
+      topoLoadError(topoError(other.name + " is not imported directly. For Keratron " +
+        "Scout, drop the .ZLB elevation file (with its companion .XLB); " +
+        ".ALB/.TLB power maps are not needed. Tomey .tms import is not supported."));
+      return;
+    }
+    other.text().then(function (t) { loadTopographyText(t, other.name, other.name); })
+      .catch(topoLoadError);
   }
 }
 function updateTopoIndices(cornea) {
@@ -2255,12 +2368,8 @@ function init() {
       .catch(function () { alert("Could not parse that JSON file."); });
   });
   document.getElementById("topoFile").addEventListener("change", function (ev) {
-    var f = ev.target.files[0]; if (!f) return;
-    f.text().then(function (t) { loadTopographyText(t, f.name, f.name); })
-      .catch(function () {
-        var st = document.getElementById("topoStatus");
-        st.className = "hint error"; st.textContent = "Could not read that file.";
-      });
+    loadTopographyFiles(ev.target.files);
+    ev.target.value = ""; // allow re-selecting the same files
   });
   var drop = document.getElementById("topoDrop");
   ["dragover", "dragenter"].forEach(function (ev) {
@@ -2270,9 +2379,8 @@ function init() {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("dragOver"); });
   });
   drop.addEventListener("drop", function (e) {
-    var f = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) {
-      f.text().then(function (t) { loadTopographyText(t, f.name, f.name); });
+    if (e.dataTransfer.files && e.dataTransfer.files.length) {
+      loadTopographyFiles(e.dataTransfer.files);
     } else if (e.dataTransfer.getData("text")) {
       loadTopographyText(e.dataTransfer.getData("text"), "", "dropped text");
     }
@@ -2323,7 +2431,8 @@ if (typeof module !== "undefined" && module.exports) {
     buildLens: buildLens,
     makeTltField: makeTltField, profileMetrics: profileMetrics,
     assess: assess, powerOutputs: powerOutputs, legacyDesign: legacyDesign,
-    parseTopography: parseTopography, reconstructCornea: reconstructCornea,
+    parseTopography: parseTopography, parseKeratronZlb: parseKeratronZlb,
+    reconstructCornea: reconstructCornea,
     surfaceSagXY: surfaceSagXY, axialPowerAt: axialPowerAt,
     fitToricConic: fitToricConic, fittedConicSag: fittedConicSag,
     syntheticTopographyText: syntheticTopographyText,
