@@ -589,6 +589,39 @@ test("Keratron .ZLB without .XLB uses median radii; malformed rejected", () => {
   assert.throws(() => app.parseKeratronZlb(zlb, new ArrayBuffer(10)), /companion.*too small/i);
 });
 
+test("occluded superior sector reconstructs sanely (no MLS blow-up / lens lift)", () => {
+  /* Regression: a real Piccolo export with lid-occluded superior rings
+   * reconstructed to −4.4…+5.4 mm sag in the hole (unregularised MLS
+   * quadratic, sparse one-sided neighbours); seating on that artifact
+   * lifted the lens ~2.3 mm → all-over deep pooling. Synthetic version:
+   * known conic + 8 µm residual ripple, ~85% of superior-wedge points
+   * (50–130°, r > 2.6 mm) deleted, sparse survivors. No patient data. */
+  const pts = [{ x: 0, y: 0, z: 0 }];
+  for (let ring = 1; ring <= 28; ring++) {
+    const r = ring * 0.18;
+    for (let mer = 0; mer < 128; mer++) {
+      const deg = mer * 360 / 128;
+      if (r > 2.6 && deg > 50 && deg < 130 && ((mer * 7 + ring * 13) % 20) >= 3) continue;
+      const th = deg * Math.PI / 180, x = r * Math.cos(th), y = r * Math.sin(th);
+      pts.push({ x, y, z: app.fittedConicSag(synthFit, x, y) + 0.008 * Math.sin(3 * th + r * 2) });
+    }
+  }
+  const surface = app.reconstructCornea(pts, {});
+  let worstUm = 0;
+  for (let x = -5.5; x <= 5.5; x += 0.1) for (let y = -5.5; y <= 5.5; y += 0.1) {
+    if (Math.hypot(x, y) > 5.5) continue;
+    worstUm = Math.max(worstUm,
+      Math.abs(app.surfaceSagXY(surface, x, y) - app.fittedConicSag(synthFit, x, y)) * 1000);
+  }
+  assert.ok(worstUm < 60, `worst deviation from conic ${worstUm.toFixed(1)} µm`);
+  const imported = Object.assign({}, cornea, { surface });
+  const p = Object.assign({}, base, { design: "dk4", refK: 42.5, oad: 11.0 });
+  const lens = app.buildLens(p, imported);
+  const m = app.profileMetrics(app.makeTltField(imported, lens, 0, 0), lens, 0);
+  assert.ok(m.centreTltUm < 20, `centre ${m.centreTltUm} µm (lens not lifted by artifact)`);
+  assert.ok(m.centralBearingMm > 2, `bearing ${m.centralBearingMm} mm`);
+});
+
 test("demo mode unchanged: Kelvin dK-4 case centre 3 µm, bearing 3.76 mm", () => {
   const kelvin = { flatK: 40, steepK: 41.25, axis: 8, ecc: 0.71, hvid: 12.3,
     rxSph: -1.75, rxCyl: -0.75, vertex: 10 };

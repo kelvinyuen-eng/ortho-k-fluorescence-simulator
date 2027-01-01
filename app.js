@@ -771,12 +771,13 @@ function reconstructCornea(points, options) {
   var pts = points.map(function (p) { return { x: p.x, y: p.y, z: p.z - zShift }; });
 
   /* Resample onto the Cartesian cache grid by moving least squares:
-   * local weighted quadratic fit (Gaussian weights, sigma 0.3 mm) over
-   * points within 0.45 mm (expanding to 0.7 mm where sparse), via a
-   * spatial hash. This preserves local slope far better than binning +
-   * diffusion, which flattened the tear-layer gradients. Centre is filled
-   * by the same quadratic extrapolation from inner rings. Beyond the
-   * measured radius the fitted conic takes over, blended over 0.5 mm. */
+   * local weighted quadratic fit (Gaussian weights, sigma 0.3 mm) of the
+   * residual against the fitted conic, over points within 0.45 mm
+   * (expanding to 0.7 mm where sparse), via a spatial hash, with
+   * occlusion guards + ridge regularisation in mlsSag() below. This
+   * preserves local slope far better than binning + diffusion, which
+   * flattened the tear-layer gradients. Beyond the measured radius the
+   * fitted conic takes over, blended over 0.5 mm. */
   var cell = 0.5, hash = {};
   /* Subsample very dense exports for the MLS grid (fit/indices keep all). */
   var mlsStride = Math.max(1, Math.floor(pts.length / 4000));
@@ -796,7 +797,15 @@ function reconstructCornea(points, options) {
     }
     return out;
   }
-  function mlsSag(x, y) {
+  /* MLS fits the residual against the fitted conic, not absolute sag:
+   * in a lid/lash-occluded sector the neighbours are sparse and one-sided,
+   * and an unregularised quadratic through them extrapolates millimetres
+   * away (a real Piccolo export reconstructed to −4.4…+5.4 mm sag in the
+   * superior hole, and lens seating then lifted the lens ~2.3 mm, giving
+   * all-over deep pooling). Guards: no measured point within 0.30 mm, or
+   * neighbours whose centroid sits >0.30 mm away (one-sided hole), falls
+   * back to the conic; the residual itself is clamped to ±0.20 mm. */
+  function mlsSag(x, y, conic) {
     var nb = neighbours(x, y, 0.45);
     if (nb.length < 10) nb = neighbours(x, y, 0.7);
     if (nb.length < 6) return null;
@@ -807,25 +816,48 @@ function reconstructCornea(points, options) {
       });
       nb = nb.slice(0, 48);
     }
-    var A = [], bb = [];
+    var nearest = Infinity, cx = 0, cy = 0, angles = [];
+    nb.forEach(function (p) {
+      nearest = Math.min(nearest, Math.hypot(p.x - x, p.y - y));
+      cx += p.x; cy += p.y;
+      angles.push(Math.atan2(p.y - y, p.x - x));
+    });
+    if (nearest > 0.25) return null;
+    if (Math.hypot(cx / nb.length - x, cy / nb.length - y) > 0.25) return null;
+    /* Neighbours must surround the point, not sit in one half-plane
+     * (hole edge / coverage edge): largest angular gap ≤ 210°. */
+    angles.sort(function (a, b) { return a - b; });
+    var maxGap = 0;
+    for (var ai = 0; ai < angles.length; ai++) {
+      var next = ai + 1 < angles.length ? angles[ai + 1] : angles[0] + 2 * Math.PI;
+      maxGap = Math.max(maxGap, next - angles[ai]);
+    }
+    if (maxGap > 210 * Math.PI / 180) return null;
+    var A = [], bb = [], sumW = 0;
     for (var i = 0; i < 6; i++) { A.push([0, 0, 0, 0, 0, 0]); bb.push(0); }
     nb.forEach(function (p) {
       var dx = p.x - x, dy = p.y - y;
       var w = Math.exp(-(dx * dx + dy * dy) / (2 * 0.3 * 0.3)) + 1e-6;
+      sumW += w;
       var row = [1, dx, dy, dx * dx, dx * dy, dy * dy];
+      var residual = p.z - fittedConicSag(fit, p.x, p.y);
       for (var a = 0; a < 6; a++) {
-        bb[a] += w * row[a] * p.z;
+        bb[a] += w * row[a] * residual;
         for (var b = 0; b < 6; b++) A[a][b] += w * row[a] * row[b];
       }
     });
+    /* Ridge on the quadratic terms: sparse/one-sided neighbourhoods are
+     * ill-conditioned and otherwise swing the residual by ~200 µm;
+     * dense neighbourhoods are unaffected at this weight. */
+    for (var q = 3; q < 6; q++) A[q][q] += 0.001 * sumW;
     var coef = solveLinear(A, bb);
-    return coef ? coef[0] : null;
+    return coef ? conic + clamp(coef[0], -0.20, 0.20) : null;
   }
   function blendedSag(x, y) {
     var r = Math.hypot(x, y);
     var conic = fittedConicSag(fit, x, y);
     if (r >= measuredRadius + 0.25) return conic;
-    var measured = mlsSag(x, y);
+    var measured = mlsSag(x, y, conic);
     if (measured == null) return conic;
     if (r <= measuredRadius - 0.25) return measured;
     var f = (r - (measuredRadius - 0.25)) / 0.5;
