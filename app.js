@@ -686,7 +686,8 @@ function fittedConicSag(fit, x, y) {
  * conic. Used for centre fill, extrapolation beyond the measured radius,
  * derived indices and the elevation-vs-conic map.
  */
-function fitToricConic(points, measuredRadius) {
+function fitToricConic(points, measuredRadius, options) {
+  var fixedEcc = options && options.fixedEcc != null ? options.fixedEcc : null;
   var central = points.filter(function (p) { return Math.hypot(p.x, p.y) <= 1.6; });
   if (central.length < 12) central = points;
   /* z ≈ a x² + b xy + c y² + d x + e y + f */
@@ -711,7 +712,7 @@ function fitToricConic(points, measuredRadius) {
   var apex = solveLinear([[2 * a, bq], [bq, 2 * c]], [-coef[3], -coef[4]]) || [0, 0];
   var fit = {
     flatK: clamp(675 * lamMin, 35, 55), steepK: clamp(675 * lamMax, 35, 56),
-    axis: axis, ecc: 0.5,
+    axis: axis, ecc: fixedEcc != null ? clamp(fixedEcc, 0, 0.95) : 0.5,
     x0: clamp(apex[0], -1, 1), y0: clamp(apex[1], -1, 1), z0: coef[5]
   };
   if (fit.steepK < fit.flatK) fit.steepK = fit.flatK;
@@ -724,7 +725,9 @@ function fitToricConic(points, measuredRadius) {
     sample.forEach(function (p) { var d = fittedConicSag(f, p.x, p.y) - p.z; s += d * d; });
     return Math.sqrt(s / Math.max(1, sample.length));
   }
-  var keys = ["flatK", "steepK", "axis", "ecc", "x0", "y0", "z0"];
+  var keys = fixedEcc != null
+    ? ["flatK", "steepK", "axis", "x0", "y0", "z0"]
+    : ["flatK", "steepK", "axis", "ecc", "x0", "y0", "z0"];
   var steps = { flatK: 0.5, steepK: 0.5, axis: 4, ecc: 0.06, x0: 0.08, y0: 0.08, z0: 0.02 };
   var bounds = { flatK: [32, 58], steepK: [32, 60], axis: [-90, 270], ecc: [0, 0.95],
     x0: [-1.2, 1.2], y0: [-1.2, 1.2], z0: [-1, 1] };
@@ -898,7 +901,7 @@ function reconstructCornea(points, options) {
     format: opts.format || null, valueType: opts.valueType || null,
     warnings: opts.warnings || []
   };
-  surface.centralFit = fitToricConic(pts, Math.min(2.5, measuredRadius));
+  surface.centralFit = fitToricConic(pts, Math.min(2.5, measuredRadius), { fixedEcc: fit.ecc });
   surface.indices = derivedIndices(surface, pts);
   return surface;
 }
@@ -914,6 +917,37 @@ function surfaceSagXY(surface, x, y) {
   var v00 = g[y0 * n + x0], v10 = g[y0 * n + x0 + 1];
   var v01 = g[(y0 + 1) * n + x0], v11 = g[(y0 + 1) * n + x0 + 1];
   return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+}
+
+/** Catmull-Rom cubic interpolation for 4 evenly spaced samples. Reproduces
+ *  polynomials up to degree 2 (and Hermite cubics) exactly, avoiding the
+ *  bilinear midpoint bias that creates ±11% striping in second derivatives. */
+function catmullRom(p0, p1, p2, p3, t) {
+  var t2 = t * t, t3 = t2 * t;
+  return 0.5 * (
+    (2 * p1) +
+    (-p0 + p2) * t +
+    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+    (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+  );
+}
+
+/** Sag (mm) of a reconstructed surface at (x, y): Catmull-Rom bicubic on
+ *  the cached Cartesian grid; fitted-conic extrapolation outside extent. */
+function surfaceSagCubicXY(surface, x, y) {
+  var e = surface.extent, step = surface.step, n = surface.n;
+  if (Math.abs(x) > e || Math.abs(y) > e) return fittedConicSag(surface.fitted, x, y);
+  var fx = clamp((x + e) / step, 0, n - 1.001), fy = clamp((y + e) / step, 0, n - 1.001);
+  var ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+  var g = surface.grid;
+  var rowVals = [0, 0, 0, 0];
+  for (var dy = -1; dy <= 2; dy++) {
+    var ry = clamp(iy + dy, 0, n - 1) * n;
+    var x0 = clamp(ix - 1, 0, n - 1), x1 = clamp(ix, 0, n - 1);
+    var x2 = clamp(ix + 1, 0, n - 1), x3 = clamp(ix + 2, 0, n - 1);
+    rowVals[dy + 1] = catmullRom(g[ry + x0], g[ry + x1], g[ry + x2], g[ry + x3], tx);
+  }
+  return catmullRom(rowVals[0], rowVals[1], rowVals[2], rowVals[3], ty);
 }
 
 /** Central-fit (5 mm toric conic) power (D) in the meridian through
@@ -945,16 +979,16 @@ function axialPowerAt(surface, x, y) {
 
 /** Tangential (instantaneous) power (D) at (x, y) from the radial
  *  curvature of the reconstructed surface:
- *  R_tan = (1+slope²)^1.5 / curvature. Wider finite-difference step
- *  (0.15 mm) than axial because the second derivative amplifies grid
- *  noise; same central-fit fallback near centre / vanishing curvature. */
+ *  R_tan = (1+slope²)^1.5 / curvature. Uses bicubic (Catmull-Rom)
+ *  sampling rather than bilinear so second derivatives have no grid-phase
+ *  striping artifact; wider step (0.15 mm) damps high-frequency noise. */
 function tangentialPowerAt(surface, x, y) {
   var r = Math.hypot(x, y);
   if (r < 0.2) return centralFitKAt(surface, x, y);
   var ux = x / r, uy = y / r, h = 0.15;
-  var zp = surfaceSagXY(surface, x + ux * h, y + uy * h);
-  var z0 = surfaceSagXY(surface, x, y);
-  var zm = surfaceSagXY(surface, x - ux * h, y - uy * h);
+  var zp = surfaceSagCubicXY(surface, x + ux * h, y + uy * h);
+  var z0 = surfaceSagCubicXY(surface, x, y);
+  var zm = surfaceSagCubicXY(surface, x - ux * h, y - uy * h);
   var slope = (zp - zm) / (2 * h);
   var curv = (zp - 2 * z0 + zm) / (h * h);
   if (curv <= 0.005) return centralFitKAt(surface, x, y);

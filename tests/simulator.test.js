@@ -696,3 +696,43 @@ test("escapeHtml escapes markup for saved-set names", () => {
     "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;");
   assert.strictEqual(app.escapeHtml("plain name"), "plain name");
 });
+
+test("tangentialPowerAt has no bilinear grid-phase striping artifact", () => {
+  const K = 337.5, kD = 43.0, ecc = 0.55, R0 = K / kD, q = 1 - ecc * ecc;
+  const truth = { flatK: kD, steepK: kD, axis: 0, ecc, x0: 0, y0: 0, z0: 0 };
+  const pts = [];
+  for (let yi = -20; yi <= 20; yi++) {
+    for (let xi = -20; xi <= 20; xi++) {
+      const x = xi * 0.25, y = yi * 0.25;
+      if (Math.hypot(x, y) <= 5.0) pts.push({ x, y, z: app.fittedConicSag(truth, x, y) });
+    }
+  }
+  const surface = app.reconstructCornea(pts, { format: "cartesian", valueType: "elevation" });
+  for (const r of [1.0, 2.0, 3.40, 3.45, 3.50, 3.55, 3.60]) {
+    const z = (r * r / R0) / (1 + Math.sqrt(1 - q * r * r / (R0 * R0)));
+    const zp = r / (R0 - q * z);
+    const zpp = ((R0 - q * z) + q * r * zp) / Math.pow(R0 - q * z, 2);
+    const exact = K / (Math.pow(1 + zp * zp, 1.5) / zpp);
+    const got = app.tangentialPowerAt(surface, r, 0);
+    assert.ok(Math.abs(got - exact) < 0.1,
+      `r=${r}: tangential ${got.toFixed(3)} D vs exact ${exact.toFixed(3)} D`);
+  }
+});
+
+test("centralFit holds eccentricity fixed to avoid K-e collinearity SimK bias", () => {
+  const truth = { flatK: 42.5, steepK: 44.5, axis: 30, ecc: 0.55, x0: 0.15, y0: -0.10, z0: 0.02 };
+  const pts = [];
+  for (let yi = -20; yi <= 20; yi++) {
+    for (let xi = -20; xi <= 20; xi++) {
+      const x = xi * 0.25, y = yi * 0.25;
+      if (Math.hypot(x, y) <= 5.0) pts.push({ x, y, z: app.fittedConicSag(truth, x, y) });
+    }
+  }
+  const surface = app.reconstructCornea(pts, { format: "cartesian", valueType: "elevation" });
+  assert.strictEqual(surface.centralFit.ecc, surface.fitted.ecc);
+  assert.ok(Math.abs(surface.indices.simKFlat - truth.flatK) < 0.15,
+    `simKFlat ${surface.indices.simKFlat} vs ${truth.flatK}`);
+  assert.ok(Math.abs(surface.indices.simKSteep - truth.steepK) < 0.15,
+    `simKSteep ${surface.indices.simKSteep} vs ${truth.steepK}`);
+});
+
