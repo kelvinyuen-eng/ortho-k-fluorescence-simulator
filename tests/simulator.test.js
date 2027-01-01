@@ -23,7 +23,7 @@ function metrics(design, extra) {
   const p = Object.assign({}, base, { design }, extra || {});
   const lens = app.buildLens(p, cornea);
   const field = app.makeTltField(cornea, lens, 0, 0);
-  return { p, lens, field, m: app.profileMetrics(field, lens, 0) };
+  return { p, lens, field, m: app.profileMetrics(field, lens, 0, 0, cornea.axis) };
 }
 
 test("diameter suggestion rules", () => {
@@ -91,7 +91,8 @@ test("every design at defaults: finite, plausible metrics and checks", () => {
     for (const k of ["centralBearingMm", "edgeLiftMm", "centreTltUm", "maxTltUm", "alignmentSdUm"]) {
       assert.ok(Number.isFinite(m[k]), `${design} ${k} finite`);
     }
-    assert.ok(m.centralBearingMm > 1.5 && m.centralBearingMm < 5.5, `${design} bearing ${m.centralBearingMm}`);
+    assert.ok(m.centralBearingMm > (design === "rgp" ? 1.2 : 1.5) && m.centralBearingMm < 5.5,
+      `${design} bearing ${m.centralBearingMm}`);
     assert.ok(m.edgeLiftMm >= 0 && m.edgeLiftMm <= 0.8, `${design} edge ${m.edgeLiftMm}`);
     assert.ok(m.maxTltUm > 20 && m.maxTltUm < 250, `${design} maxTLT ${m.maxTltUm}`);
     const checks = app.assess(p, cornea, lens, m);
@@ -186,7 +187,7 @@ function metricsOn(design, cornea, extra) {
   const p = Object.assign({}, base, { design }, extra || {});
   const lens = app.buildLens(p, cornea);
   const field = app.makeTltField(cornea, lens, 0, 0);
-  return { p, lens, field, m: app.profileMetrics(field, lens, 0) };
+  return { p, lens, field, m: app.profileMetrics(field, lens, 0, 0, cornea.axis) };
 }
 
 test("Kelvin's dK-4 case: bull's-eye, not deep pooling", () => {
@@ -195,9 +196,12 @@ test("Kelvin's dK-4 case: bull's-eye, not deep pooling", () => {
   assert.ok(m.centreTltUm <= 15, `centre TLT ${m.centreTltUm} µm`);
   assert.ok(m.centralBearingMm >= 2.5, `bearing ${m.centralBearingMm} mm`);
   assert.ok(m.edgeLiftMm >= 0.2 && m.edgeLiftMm <= 0.7, `edge lift ${m.edgeLiftMm} mm`);
-  // Spherical dK-4 unchanged by the toric work: centre 3 µm, bearing ≈3.76 mm
+  // Centre 3 µm; flat-meridian bearing ≈3.76 mm (the old horizontal-only
+  // pin). Combined bearing is now the flat/steep mean (steep ≈3.12 mm on
+  // this 1.25 D cyl cornea), so ≈3.44 mm.
   assert.ok(Math.abs(m.centreTltUm - 3) < 0.5, `centre TLT ${m.centreTltUm} µm ≈ 3`);
-  assert.ok(Math.abs(m.centralBearingMm - 3.76) < 0.1, `bearing ${m.centralBearingMm} mm ≈ 3.76`);
+  assert.ok(Math.abs(m.bearingFlatMm - 3.76) < 0.1, `flat bearing ${m.bearingFlatMm} mm ≈ 3.76`);
+  assert.ok(Math.abs(m.centralBearingMm - 3.44) < 0.1, `mean bearing ${m.centralBearingMm} mm ≈ 3.44`);
 });
 
 test("guide-conformant dK-4 sweep: K × e × target all bear centrally", () => {
@@ -622,13 +626,73 @@ test("occluded superior sector reconstructs sanely (no MLS blow-up / lens lift)"
   assert.ok(m.centralBearingMm > 2, `bearing ${m.centralBearingMm} mm`);
 });
 
-test("demo mode unchanged: Kelvin dK-4 case centre 3 µm, bearing 3.76 mm", () => {
+test("demo mode: Kelvin dK-4 case centre 3 µm, flat bearing 3.76 mm, mean 3.44 mm", () => {
   const kelvin = { flatK: 40, steepK: 41.25, axis: 8, ecc: 0.71, hvid: 12.3,
     rxSph: -1.75, rxCyl: -0.75, vertex: 10 };
   const p = Object.assign({}, base, { design: "dk4", refK: 40, target: -2.25,
     oad: 11.5, jessen: 0.75, cva: 0, ev: -10 });
   const lens = app.buildLens(p, kelvin);
-  const m = app.profileMetrics(app.makeTltField(kelvin, lens, 0, 0), lens, 0);
+  const m = app.profileMetrics(app.makeTltField(kelvin, lens, 0, 0), lens, 0, 0, kelvin.axis);
   assert.ok(Math.abs(m.centreTltUm - 3) < 0.6, `centre ${m.centreTltUm}`);
-  assert.ok(Math.abs(m.centralBearingMm - 3.76) < 0.15, `bearing ${m.centralBearingMm}`);
+  assert.ok(Math.abs(m.bearingFlatMm - 3.76) < 0.15, `flat bearing ${m.bearingFlatMm}`);
+  assert.ok(Math.abs(m.centralBearingMm - 3.44) < 0.15, `mean bearing ${m.centralBearingMm}`);
+});
+
+test("profileMetrics accounts for decY and steep meridian", () => {
+  const p = Object.assign({}, base, { design: "dk4" });
+  const lens = app.buildLens(p, cornea);
+  const centred = app.profileMetrics(app.makeTltField(cornea, lens, 0, 0), lens, 0, 0, cornea.axis);
+  /* Steep meridian captured: narrower bearing than flat on toric cornea. */
+  assert.ok(centred.bearingSteepMm < centred.bearingFlatMm,
+    `steep ${centred.bearingSteepMm} < flat ${centred.bearingFlatMm}`);
+  assert.ok(centred.flatPts.length > 100 && centred.steepPts.length > 100);
+  /* Vertical decentration moves the sampled centre: centre TLT is read at
+   * (decX, decY), and metrics change vs centred (old code sampled y=0). */
+  const fieldY = app.makeTltField(cornea, lens, 0, 0.5);
+  const decY = app.profileMetrics(fieldY, lens, 0, 0.5, cornea.axis);
+  assert.ok(Math.abs(decY.centreTltUm - fieldY.tltAt(0, 0.5)) < 1e-9,
+    "centre TLT at lens centre (0, decY)");
+  assert.ok(Math.abs(decY.centreTltUm - centred.centreTltUm) > 1 ||
+            Math.abs(decY.centralBearingMm - centred.centralBearingMm) > 0.05,
+    `decY changes metrics (centre ${centred.centreTltUm} -> ${decY.centreTltUm}, ` +
+    `bearing ${centred.centralBearingMm} -> ${decY.centralBearingMm})`);
+  /* Profile points pass through the decentred lens centre. */
+  assert.ok(decY.flatPts.some((pt) => Math.abs(pt.y - 0.5) < 1e-9 && Math.abs(pt.s) < 0.02));
+});
+
+test("estimatePd7 samples imported surface; demo keeps conic proxy", () => {
+  const parsed = app.parseTopography(app.syntheticTopographyText(), {});
+  const surface = app.reconstructCornea(parsed.points, parsed);
+  const imported = Object.assign({}, cornea, { surface });
+  const pd7 = app.estimatePd7(imported);
+  /* Synthetic cornea 42.50/44.00: tangential PD at r=3.5 mm is positive,
+   * order of the 1.50 D cyl (peripheral tangential flattening differs by
+   * meridian), and not identical to the demo proxy value. */
+  assert.ok(pd7 > 0.5 && pd7 < 3.0, `imported PD7 ${pd7} D`);
+  const proxy = Math.abs(cornea.steepK - cornea.flatK) * (1 + 0.35 * cornea.ecc);
+  assert.ok(Math.abs(app.estimatePd7(cornea) - proxy) < 1e-9, "demo proxy unchanged");
+  assert.ok(Math.abs(pd7 - proxy) > 0.05, `sampled ${pd7} vs proxy ${proxy}`);
+});
+
+test("axial/tangential power centre fallback uses central fit", () => {
+  const parsed = app.parseTopography(app.syntheticTopographyText(), {});
+  const surface = app.reconstructCornea(parsed.points, parsed);
+  const cf = surface.centralFit;
+  const mean = (cf.flatK + cf.steepK) / 2;
+  assert.ok(Math.abs(app.axialPowerAt(surface, 0, 0) - mean) < 0.01,
+    `axial centre ${app.axialPowerAt(surface, 0, 0)} vs central-fit mean ${mean}`);
+  assert.ok(Math.abs(app.tangentialPowerAt(surface, 0, 0) - mean) < 0.01);
+  /* Off-centre but r<0.2: meridian-interpolated, between flat and steep. */
+  const near = app.axialPowerAt(surface, 0.1, 0);
+  assert.ok(near >= Math.min(cf.flatK, cf.steepK) - 0.01 &&
+            near <= Math.max(cf.flatK, cf.steepK) + 0.01, `near-centre ${near}`);
+  /* Tangential at r=3.5: finite, flatter than central K on eccentric cornea. */
+  const tan = app.tangentialPowerAt(surface, 3.5, 0);
+  assert.ok(Number.isFinite(tan) && tan > 30 && tan < cf.steepK, `tangential ${tan}`);
+});
+
+test("escapeHtml escapes markup for saved-set names", () => {
+  assert.strictEqual(app.escapeHtml('<a href="x">&\'</a>'),
+    "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;");
+  assert.strictEqual(app.escapeHtml("plain name"), "plain name");
 });

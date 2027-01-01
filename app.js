@@ -51,6 +51,12 @@ function suggestRefK(flatK, steepK) { return Math.min(flatK, steepK); }
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 function snap(v, step) { return Math.round((Math.round(v / step) * step) * 100) / 100; }
 
+/** Escape a string for interpolation into innerHTML (text or attribute). */
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
 /** Paragon CRT guide: diameter = HVID − 1.0 mm, rounded to nearest 0.5 mm,
  *  available 9.5–12.0 mm. */
 function suggestCrtDiameter(hvid) { return clamp(snap(hvid - 1.0, 0.5), 9.5, 12.0); }
@@ -110,9 +116,23 @@ function asymmetricityBand(pd7) {
   return "beyond A5 (>4.00 D)";
 }
 
-/** Estimated 7 mm-zone power difference (rough proxy: corneal cyl scaled
- *  for the peripheral flattening difference between meridians). */
+/** 7 mm-zone power difference (dK-4 asymmetricity input). With imported
+ *  topography, sample the tangential power of the reconstructed surface
+ *  at r = 3.5 mm on both principal meridians (both sides averaged; the
+ *  guide reads this difference off the tangential map). Demo conic only:
+ *  rough proxy, corneal cyl scaled for the peripheral flattening
+ *  difference between meridians. */
 function estimatePd7(cornea) {
+  if (cornea.surface) {
+    var cf = cornea.surface.centralFit || cornea.surface.fitted;
+    var axis = (cf.axis != null ? cf.axis : cornea.axis) * Math.PI / 180;
+    function meridianPower(angle) {
+      var dx = Math.cos(angle) * 3.5, dy = Math.sin(angle) * 3.5;
+      return (tangentialPowerAt(cornea.surface, dx, dy) +
+              tangentialPowerAt(cornea.surface, -dx, -dy)) / 2;
+    }
+    return Math.abs(meridianPower(axis + Math.PI / 2) - meridianPower(axis));
+  }
   return Math.abs(cornea.steepK - cornea.flatK) * (1 + 0.35 * cornea.ecc);
 }
 var DK4_BANDS = ["spherical", "A1", "A2", "A3", "A4", "A5"];
@@ -896,23 +916,57 @@ function surfaceSagXY(surface, x, y) {
   return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
 }
 
+/** Central-fit (5 mm toric conic) power (D) in the meridian through
+ *  (x, y): flat K on the flat axis, steep K 90° away, sinusoidal between;
+ *  mean of the two at the centre where the meridian is undefined. */
+function centralFitKAt(surface, x, y) {
+  var cf = surface.centralFit || surface.fitted;
+  var r = Math.hypot(x, y);
+  if (r < 1e-9) return (cf.flatK + cf.steepK) / 2;
+  var s = Math.sin(Math.atan2(y, x) - cf.axis * Math.PI / 180);
+  return cf.flatK + (cf.steepK - cf.flatK) * s * s;
+}
+
 /** Axial (sagittal) power (D) at (x, y) from the radial slope of the
- *  reconstructed surface: R_axial = r·sqrt(1+slope²)/slope. */
+ *  reconstructed surface: R_axial = r·sqrt(1+slope²)/slope. Near the
+ *  centre (r < 0.2 mm) and where the slope vanishes (flat spot / hole
+ *  fill), fall back to the central-fit power in that meridian rather
+ *  than jumping to a single flat K. */
 function axialPowerAt(surface, x, y) {
   var r = Math.hypot(x, y);
-  if (r < 0.2) return (surface.fitted.flatK + surface.fitted.steepK) / 2;
+  if (r < 0.2) return centralFitKAt(surface, x, y);
   var ux = x / r, uy = y / r, h = 0.05;
   var slope = (surfaceSagXY(surface, x + ux * h, y + uy * h) -
                surfaceSagXY(surface, x - ux * h, y - uy * h)) / (2 * h);
-  if (slope <= 0.01) return surface.fitted.flatK;
+  if (slope <= 0.01) return centralFitKAt(surface, x, y);
   var R = r * Math.sqrt(1 + slope * slope) / slope;
   return KERATOMETRIC / R;
 }
 
+/** Tangential (instantaneous) power (D) at (x, y) from the radial
+ *  curvature of the reconstructed surface:
+ *  R_tan = (1+slope²)^1.5 / curvature. Wider finite-difference step
+ *  (0.15 mm) than axial because the second derivative amplifies grid
+ *  noise; same central-fit fallback near centre / vanishing curvature. */
+function tangentialPowerAt(surface, x, y) {
+  var r = Math.hypot(x, y);
+  if (r < 0.2) return centralFitKAt(surface, x, y);
+  var ux = x / r, uy = y / r, h = 0.15;
+  var zp = surfaceSagXY(surface, x + ux * h, y + uy * h);
+  var z0 = surfaceSagXY(surface, x, y);
+  var zm = surfaceSagXY(surface, x - ux * h, y - uy * h);
+  var slope = (zp - zm) / (2 * h);
+  var curv = (zp - 2 * z0 + zm) / (h * h);
+  if (curv <= 0.005) return centralFitKAt(surface, x, y);
+  var R = Math.pow(1 + slope * slope, 1.5) / curv;
+  return KERATOMETRIC / R;
+}
+
 /**
- * Derived indices: SimK from axial power on the 3 mm zone (r = 1.5 mm,
- * angularly smoothed), eccentricity + apex offset from the conic fit,
- * measured coverage, elevation RMS vs fitted conic (irregularity).
+ * Derived indices: SimK from the central-fit toric conic (5 mm diameter
+ * fit, surface.centralFit), eccentricity + apex offset from the full
+ * conic fit, measured coverage, elevation RMS vs fitted conic
+ * (irregularity).
  */
 function derivedIndices(surface, shiftedPoints) {
   /* SimK: simulated keratometry estimated from a toric-conic fit over the
@@ -1347,10 +1401,16 @@ function buildMeniconLens(p, cornea) {
   var radius = p.mnDia / 2;
   var bcD = cornea.flatK + p.mnTarget - p.mnCompression;
   var landR = Math.max(3.5, radius - 0.4);
-  var R = radiusFromK(cornea.flatK);
-  var q = 1 - cornea.ecc * cornea.ecc;
-  var denom = Math.sqrt(Math.max(0.05, 1 - (q * landR * landR) / (R * R)));
-  var cornealSlope = (landR / R) / denom; // d(sag)/dr of conic, approx.
+  /* Landing slope from the actual corneal surface at landR along the
+   * flat meridian (both sides averaged): corneaSag reads the imported
+   * reconstruction when present, the demo conic otherwise — not a
+   * flatK/ecc conic formula that ignores measured shape. */
+  var axisRad = (cornea.axis || 0) * Math.PI / 180, slopeH = 0.05;
+  function radialSlope(angle) {
+    return (corneaSag(landR + slopeH, angle, cornea) -
+            corneaSag(landR - slopeH, angle, cornea)) / (2 * slopeH);
+  }
+  var cornealSlope = (radialSlope(axisRad) + radialSlope(axisRad + Math.PI)) / 2;
   function zonesWith(baseShift, steepShift) {
     var s = steepShift || 0;
     /* Differential ramps with radius (corneal sag difference grows ~r²):
@@ -1462,47 +1522,87 @@ function makeTltField(cornea, lens, decX, decY) {
 
 /* ---------------- metrics & assessment ---------------- */
 
-function profileMetrics(field, lens, decX) {
-  // Sample TLT along horizontal meridian through corneal centre.
-  var pts = [];
-  for (var x = -lens.radius - 0.5; x <= lens.radius + 0.5; x += 0.02) {
-    pts.push({ x: x, tlt: field.tltAt(x, 0) });
-  }
-  // Central bearing: contiguous width around lens centre with TLT < 12 µm.
-  var bearing = 0;
-  pts.forEach(function (p) {
-    if (p.tlt != null && Math.abs(p.x - decX) < 3.0 && p.tlt < 18) bearing += 0.02;
-  });
-  // Edge lift width: from each edge inward while TLT > 25 µm (average sides).
-  function edgeWidth(side) {
-    var w = 0;
-    for (var d = 0; d < 0.8; d += 0.02) {
-      var x = decX + side * (lens.radius - d);
-      var t = field.tltAt(x, 0);
-      if (t != null && t > 35) w += 0.02; else break;
+/**
+ * Tear-layer metrics sampled along BOTH principal meridians through the
+ * lens centre (decX, decY), so vertical decentration and steep-meridian
+ * mismatch on toric/imported corneas are captured — not just the
+ * horizontal meridian through the corneal centre. axisDeg is the flat
+ * meridian direction (default 180° = horizontal flat, for legacy calls).
+ *
+ * Thresholds (single source of truth; comments and code agree):
+ *   bearing:  TLT < 18 µm (thin tear layer / touch zone)
+ *   edge lift: TLT > 35 µm counted inward from each lens edge
+ * Combined values average the two meridians; per-meridian values are
+ * returned alongside (bearingFlatMm / bearingSteepMm, edgeLiftFlatMm /
+ * edgeLiftSteepMm). pts/flatPts/steepPts carry signed distance s (mm)
+ * from the lens centre along each meridian for the profile chart.
+ */
+var BEARING_TLT_UM = 18;
+var EDGE_LIFT_TLT_UM = 35;
+function profileMetrics(field, lens, decX, decY, axisDeg) {
+  decX = decX || 0; decY = decY || 0;
+  var axis = (axisDeg == null ? 180 : axisDeg) * Math.PI / 180;
+  function sampleMeridian(angle) {
+    var ux = Math.cos(angle), uy = Math.sin(angle), pts = [];
+    for (var s = -lens.radius - 0.5; s <= lens.radius + 0.5; s += 0.02) {
+      var x = decX + s * ux, y = decY + s * uy;
+      pts.push({ s: s, x: x, y: y, tlt: field.tltAt(x, y) });
     }
+    return pts;
+  }
+  var flatPts = sampleMeridian(axis);
+  var steepPts = sampleMeridian(axis + Math.PI / 2);
+  /* Central bearing width: TLT < BEARING_TLT_UM within |s| < 3.0 mm. */
+  function bearingWidth(pts) {
+    var w = 0;
+    pts.forEach(function (p) {
+      if (p.tlt != null && Math.abs(p.s) < 3.0 && p.tlt < BEARING_TLT_UM) w += 0.02;
+    });
     return w;
   }
-  // Alignment-zone evenness: SD of TLT between r 4.0 and radius−0.4 (both sides).
+  /* Edge-lift width: from each edge inward while TLT > EDGE_LIFT_TLT_UM,
+   * averaged over the two ends of the meridian. */
+  function edgeWidth(angle) {
+    var ux = Math.cos(angle), uy = Math.sin(angle), total = 0;
+    [1, -1].forEach(function (side) {
+      for (var d = 0; d < 0.8; d += 0.02) {
+        var s = side * (lens.radius - 0.005 - d); // just inside edge: exact radius can round outside off-axis
+        var tlt = field.tltAt(decX + s * ux, decY + s * uy);
+        if (tlt != null && tlt > EDGE_LIFT_TLT_UM) total += 0.02; else break;
+      }
+    });
+    return total / 2;
+  }
+  /* Alignment-zone evenness: SD of TLT between r 4.0 and radius−0.4,
+   * pooled over both meridians (steep-meridian mismatch widens SD). */
   var vals = [];
-  pts.forEach(function (p) {
-    var r = Math.abs(p.x - decX);
+  flatPts.concat(steepPts).forEach(function (p) {
+    var r = Math.abs(p.s);
     if (p.tlt != null && r >= 4.0 && r <= lens.radius - 0.4) vals.push(p.tlt);
   });
   var mean = vals.length ? vals.reduce(function (a, b) { return a + b; }, 0) / vals.length : 0;
   var sd = vals.length
     ? Math.sqrt(vals.reduce(function (a, b) { return a + (b - mean) * (b - mean); }, 0) / vals.length)
     : 0;
-  var centre = field.tltAt(decX, 0);
   var maxTlt = 0;
-  pts.forEach(function (p) { if (p.tlt != null && p.tlt > maxTlt) maxTlt = p.tlt; });
+  flatPts.concat(steepPts).forEach(function (p) {
+    if (p.tlt != null && p.tlt > maxTlt) maxTlt = p.tlt;
+  });
+  var bearingFlat = bearingWidth(flatPts), bearingSteep = bearingWidth(steepPts);
+  var edgeFlat = edgeWidth(axis), edgeSteep = edgeWidth(axis + Math.PI / 2);
   return {
-    pts: pts,
-    centralBearingMm: bearing,
-    edgeLiftMm: (edgeWidth(1) + edgeWidth(-1)) / 2,
+    pts: flatPts,
+    flatPts: flatPts,
+    steepPts: steepPts,
+    centralBearingMm: (bearingFlat + bearingSteep) / 2,
+    bearingFlatMm: bearingFlat,
+    bearingSteepMm: bearingSteep,
+    edgeLiftMm: (edgeFlat + edgeSteep) / 2,
+    edgeLiftFlatMm: edgeFlat,
+    edgeLiftSteepMm: edgeSteep,
     alignmentMeanUm: mean,
     alignmentSdUm: sd,
-    centreTltUm: centre,
+    centreTltUm: field.tltAt(decX, decY),
     maxTltUm: maxTlt
   };
 }
@@ -1513,7 +1613,11 @@ function assess(p, cornea, lens, m) {
   function bearing(min, max, guideLabel, detail) {
     add(m.centralBearingMm >= min && m.centralBearingMm <= max ? "pass" : "warn",
       "Central bearing ≈ " + m.centralBearingMm.toFixed(1) + " mm (" + guideLabel + ")",
-      detail || "Read from simulated tear layer (TLT < 18 µm within the optic zone).");
+      (detail || "Read from simulated tear layer (TLT < 18 µm within the optic zone).") +
+      (m.bearingFlatMm != null
+        ? " Flat meridian " + m.bearingFlatMm.toFixed(1) + " mm, steep meridian " +
+          m.bearingSteepMm.toFixed(1) + " mm (mean shown)."
+        : ""));
   }
   function edge(min, max, guideLabel, narrowDetail, wideDetail) {
     add(m.edgeLiftMm >= min && m.edgeLiftMm <= max ? "pass" : "warn",
@@ -2019,13 +2123,13 @@ function drawPattern(canvas, cornea, lens, field, p) {
   ctx.fillText("HVID", W / 2 + (cornea.hvid / 2) * scale * 0.72, H / 2 - (cornea.hvid / 2) * scale * 0.72);
 }
 
-function drawProfile(canvas, m, lens, decX) {
+function drawProfile(canvas, m, lens) {
   var ctx = canvas.getContext("2d");
   var W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
   var xMax = lens.radius + 0.5;
   var yMax = Math.max(60, m.maxTltUm * 1.15);
-  function X(x) { return ((x + xMax) / (2 * xMax)) * (W - 50) + 40; }
+  function X(s) { return ((s + xMax) / (2 * xMax)) * (W - 50) + 40; }
   function Y(t) { return H - 24 - (t / yMax) * (H - 44); }
   ctx.strokeStyle = "rgba(148,163,184,0.5)"; ctx.fillStyle = "rgba(148,163,184,0.95)";
   ctx.font = "11px system-ui"; ctx.lineWidth = 1;
@@ -2034,24 +2138,33 @@ function drawProfile(canvas, m, lens, decX) {
     ctx.beginPath(); ctx.moveTo(40, Y(t)); ctx.lineTo(W - 10, Y(t)); ctx.stroke();
     ctx.fillText(t + "µm", 2, Y(t) + 3);
   });
-  ctx.strokeStyle = "#4ade80"; ctx.lineWidth = 2; ctx.beginPath();
-  var started = false;
-  m.pts.forEach(function (pt) {
-    if (pt.tlt == null) { started = false; return; }
-    if (!started) { ctx.moveTo(X(pt.x), Y(pt.tlt)); started = true; }
-    else ctx.lineTo(X(pt.x), Y(pt.tlt));
-  });
-  ctx.stroke();
+  /* Flat vs steep meridian through the lens centre (s = signed distance
+   * from lens centre along each meridian). */
+  function plotLine(pts, colour) {
+    ctx.strokeStyle = colour; ctx.lineWidth = 2; ctx.beginPath();
+    var started = false;
+    pts.forEach(function (pt) {
+      if (pt.tlt == null) { started = false; return; }
+      if (!started) { ctx.moveTo(X(pt.s), Y(pt.tlt)); started = true; }
+      else ctx.lineTo(X(pt.s), Y(pt.tlt));
+    });
+    ctx.stroke();
+  }
+  plotLine(m.flatPts || m.pts, "#4ade80");
+  if (m.steepPts) plotLine(m.steepPts, "#fbbf24");
+  ctx.font = "11px system-ui";
+  ctx.fillStyle = "#4ade80"; ctx.fillText("— flat meridian", W - 210, 16);
+  ctx.fillStyle = "#fbbf24"; ctx.fillText("— steep meridian", W - 115, 16);
   ctx.strokeStyle = "rgba(226,232,240,0.7)"; ctx.setLineDash([4, 4]);
-  [decX - lens.radius, decX + lens.radius].forEach(function (x) {
-    ctx.beginPath(); ctx.moveTo(X(x), 8); ctx.lineTo(X(x), H - 24); ctx.stroke();
+  [-lens.radius, lens.radius].forEach(function (s) {
+    ctx.beginPath(); ctx.moveTo(X(s), 8); ctx.lineTo(X(s), H - 24); ctx.stroke();
   });
   ctx.setLineDash([]);
   ctx.fillStyle = "rgba(148,163,184,0.95)";
   ctx.fillText("−" + xMax.toFixed(1) + " mm", 40, H - 8);
   ctx.fillText("+" + xMax.toFixed(1) + " mm", W - 62, H - 8);
+  ctx.fillText("0 = lens centre", W / 2 - 34, H - 8);
 }
-
 
 /* ---- topography import UI state ---- */
 var importedSurface = null;
@@ -2137,8 +2250,10 @@ function loadTopographyFiles(fileList) {
 }
 function updateTopoIndices(cornea) {
   var el = document.getElementById("topoIndices");
-  if (!importedSurface) { el.innerHTML = ""; return; }
-  var idx = importedSurface.indices;
+  /* Key off the surface actually in use: switching source back to Demo
+   * must clear the indices even though importedSurface still exists. */
+  if (!cornea.surface) { el.innerHTML = ""; return; }
+  var idx = cornea.surface.indices;
   var rows = [
     ["SimK (central fit)", idx.simKFlat.toFixed(2) + " / " + idx.simKSteep.toFixed(2) +
       " D @ " + idx.simKAxis.toFixed(0) + "°"],
@@ -2174,7 +2289,7 @@ function colourStops(stops, v) {
   return stops[stops.length - 1][1];
 }
 
-/* Elevation (vs fitted conic) + axial power maps. Base images are cached
+/* Elevation (vs fitted conic) + axial + tangential power maps. Base images are cached
  * per surface; rings/lens overlay are redrawn each render. */
 function drawTopoMaps(cornea, lens, p) {
   var wrap = document.getElementById("topoMaps");
@@ -2182,12 +2297,13 @@ function drawTopoMaps(cornea, lens, p) {
   wrap.hidden = false;
   var surface = cornea.surface, viewR = 6.2;
   if (!topoMapCache || topoMapCache.id !== surface.id) {
-    topoMapCache = { id: surface.id, elev: null, axial: null };
+    topoMapCache = { id: surface.id, elev: null, axial: null, tangential: null };
     [["elev", function (x, y) {
         return elevColour(-(surfaceSagXY(surface, x, y) -
           fittedConicSag(surface.fitted, x, y)) * 1000);
       }],
-     ["axial", function (x, y) { return axialColour(axialPowerAt(surface, x, y)); }]]
+     ["axial", function (x, y) { return axialColour(axialPowerAt(surface, x, y)); }],
+     ["tangential", function (x, y) { return axialColour(tangentialPowerAt(surface, x, y)); }]]
     .forEach(function (pair) {
       var c = document.createElement("canvas"); c.width = 260; c.height = 260;
       var ctx = c.getContext("2d"), scale = 130 / viewR;
@@ -2211,7 +2327,8 @@ function drawTopoMaps(cornea, lens, p) {
       topoMapCache[pair[0]] = c;
     });
   }
-  [["elevMap", topoMapCache.elev], ["axialMap", topoMapCache.axial]].forEach(function (pair) {
+  [["elevMap", topoMapCache.elev], ["axialMap", topoMapCache.axial],
+   ["tangentialMap", topoMapCache.tangential]].forEach(function (pair) {
     var canvas = document.getElementById(pair[0]);
     var ctx = canvas.getContext("2d"), scale = 130 / viewR;
     ctx.drawImage(pair[1], 0, 0);
@@ -2232,6 +2349,7 @@ function drawTopoMaps(cornea, lens, p) {
   });
 }
 
+var lastRender = null; // {cornea, lens, field, p} for hover readouts
 function render() {
   var inp = readInputs(), cornea = inp.cornea, p = inp.p;
   /* Second-meridian inputs only apply to toric variants. */
@@ -2245,7 +2363,8 @@ function render() {
     "auto ≈ " + effectiveMeniconToricUm({ mnDia: p.mnDia, mnToricUm: null }, cornea).toFixed(0);
   var lens = buildLens(p, cornea);
   var field = makeTltField(cornea, lens, p.decX, p.decY);
-  var m = profileMetrics(field, lens, p.decX);
+  lastRender = { cornea: cornea, lens: lens, field: field, p: p };
+  var m = profileMetrics(field, lens, p.decX, p.decY, cornea.axis);
 
   document.getElementById("decXVal").textContent = p.decX.toFixed(1);
   document.getElementById("decYVal").textContent = p.decY.toFixed(1);
@@ -2255,7 +2374,7 @@ function render() {
     " Metrics are read off the simulated tear layer, so treat pass/warn as indicative.";
 
   drawPattern(document.getElementById("pattern"), cornea, lens, field, p);
-  drawProfile(document.getElementById("profile"), m, lens, p.decX);
+  drawProfile(document.getElementById("profile"), m, lens);
   drawTopoMaps(cornea, lens, p);
   updateTopoIndices(cornea);
   if (cornea.surface) {
@@ -2277,6 +2396,60 @@ function render() {
     }).join("");
 }
 
+/* ---- hover readouts (pattern + topography maps) ---- */
+function hoverText(x, y) {
+  if (!lastRender) return "";
+  var cornea = lastRender.cornea, field = lastRender.field;
+  var r = Math.hypot(x, y);
+  var parts = ["x " + x.toFixed(2) + " mm, y " + y.toFixed(2) +
+    " mm (r " + r.toFixed(2) + ")"];
+  var sag = corneaSag(r, Math.atan2(y, x), cornea);
+  parts.push("corneal sag " + sag.toFixed(3) + " mm");
+  if (cornea.surface) {
+    var elevUm = -(surfaceSagXY(cornea.surface, x, y) -
+      fittedConicSag(cornea.surface.fitted, x, y)) * 1000;
+    parts.push("elevation vs conic " + (elevUm >= 0 ? "+" : "") + elevUm.toFixed(0) + " µm");
+    parts.push("axial " + axialPowerAt(cornea.surface, x, y).toFixed(2) + " D");
+    parts.push("tangential " + tangentialPowerAt(cornea.surface, x, y).toFixed(2) + " D");
+    if (r > cornea.surface.measuredRadius) parts.push("(extrapolated zone)");
+  }
+  var tlt = field.tltAt(x, y);
+  parts.push(tlt == null ? "outside lens" : "tear layer " + tlt.toFixed(0) + " µm");
+  return parts.join(" · ");
+}
+function canvasMm(canvas, ev, viewR) {
+  var rect = canvas.getBoundingClientRect();
+  var px = (ev.clientX - rect.left) / rect.width * canvas.width;
+  var py = (ev.clientY - rect.top) / rect.height * canvas.height;
+  var scale = (canvas.width / 2) / viewR;
+  return { x: (px - canvas.width / 2) / scale, y: (canvas.height / 2 - py) / scale };
+}
+function attachHover() {
+  var pattern = document.getElementById("pattern");
+  var patternOut = document.getElementById("patternReadout");
+  pattern.addEventListener("mousemove", function (ev) {
+    if (!lastRender) return;
+    var viewR = Math.max(lastRender.cornea.hvid / 2, lastRender.lens.radius) + 0.8;
+    var mm = canvasMm(pattern, ev, viewR);
+    patternOut.textContent = hoverText(mm.x, mm.y);
+  });
+  pattern.addEventListener("mouseleave", function () {
+    patternOut.textContent = "Hover the pattern for x/y, sag and tear-layer readout.";
+  });
+  var topoOut = document.getElementById("topoReadout");
+  ["elevMap", "axialMap", "tangentialMap"].forEach(function (id) {
+    var c = document.getElementById(id);
+    if (!c) return;
+    c.addEventListener("mousemove", function (ev) {
+      var mm = canvasMm(c, ev, 6.2);
+      topoOut.textContent = hoverText(mm.x, mm.y);
+    });
+    c.addEventListener("mouseleave", function () {
+      topoOut.textContent = "Hover a map for x/y, elevation, axial/tangential power and tear-layer readout.";
+    });
+  });
+}
+
 /* parameter sets: localStorage + JSON export/import */
 var LS_KEY = "ortho-k-simulator-sets";
 function loadSets() {
@@ -2285,7 +2458,9 @@ function loadSets() {
 function refreshSetList() {
   var sel = document.getElementById("setList");
   sel.innerHTML = Object.keys(loadSets()).sort()
-    .map(function (n) { return '<option value="' + n.replace(/"/g, "&quot;") + '">' + n + "</option>"; }).join("");
+    .map(function (n) {
+      return '<option value="' + escapeHtml(n) + '">' + escapeHtml(n) + "</option>";
+    }).join("");
 }
 function collectState() {
   var s = { design: document.getElementById("design").value };
@@ -2432,6 +2607,7 @@ function init() {
     render();
   });
   setDesign(document.getElementById("design").value || "dk4");
+  attachHover();
   refreshSetList();
   render();
 }
@@ -2466,6 +2642,7 @@ if (typeof module !== "undefined" && module.exports) {
     parseTopography: parseTopography, parseKeratronZlb: parseKeratronZlb,
     reconstructCornea: reconstructCornea,
     surfaceSagXY: surfaceSagXY, axialPowerAt: axialPowerAt,
+    tangentialPowerAt: tangentialPowerAt, escapeHtml: escapeHtml,
     fitToricConic: fitToricConic, fittedConicSag: fittedConicSag,
     syntheticTopographyText: syntheticTopographyText,
     isKeratronBinaryName: isKeratronBinaryName,

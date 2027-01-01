@@ -319,16 +319,18 @@
   <section class="panel view" aria-label="Simulated pattern">
     <h2>Simulated fluorescein pattern</h2>
     <canvas id="pattern" width="520" height="520"></canvas>
+    <p class="hint" id="patternReadout">Hover the pattern for x/y, sag and tear-layer readout.</p>
     <div class="legend">
       <span><i class="sw bearing"></i>bearing / touch</span>
       <span><i class="sw thin"></i>thin tear layer</span>
       <span><i class="sw pool"></i>pooling</span>
       <span><i class="sw deep"></i>deep pooling</span>
     </div>
-    <h3>Tear-layer profile (horizontal meridian)</h3>
+    <h3>Tear-layer profile (flat vs steep meridian)</h3>
     <canvas id="profile" width="520" height="180"></canvas>
     <p class="hint">White ring = lens edge; outer ring = HVID. Profile is tear-layer thickness in µm
-    across the horizontal meridian through the corneal centre. With imported topography, the
+    along the flat (green) and steep (amber) principal meridians through the lens centre
+    (decentration included). With imported topography, the
     hatched zone beyond the dashed circle is fitted-conic extrapolation past the measured radius.</p>
     <div id="topoMaps" hidden>
       <h3>Reconstructed cornea</h3>
@@ -343,7 +345,13 @@
           <figcaption>Axial power (D)<span class="scaleBar axialScale"></span>
           <span class="scaleLabels"><span>38</span><span>43</span><span>48</span></span></figcaption>
         </figure>
+        <figure>
+          <canvas id="tangentialMap" width="260" height="260"></canvas>
+          <figcaption>Tangential (instantaneous) power (D)<span class="scaleBar axialScale"></span>
+          <span class="scaleLabels"><span>38</span><span>43</span><span>48</span></span></figcaption>
+        </figure>
       </div>
+      <p class="hint" id="topoReadout">Hover a map for x/y, elevation, axial/tangential power and tear-layer readout.</p>
       <label class="checkRow"><input type="checkbox" id="overlayLens" checked> Overlay lens edge on maps</label>
       <p class="hint">Rings at 3 / 5 / 7 mm diameter; dashed circle = measured radius
       (beyond it, fitted-conic extrapolation). +y is superior.</p>

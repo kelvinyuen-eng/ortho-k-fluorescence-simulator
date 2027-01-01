@@ -34,7 +34,7 @@ python3 -m http.server 8000
 - **Demo cornea**: flat/steep K, flat axis, eccentricity, HVID, spectacle Rx
   with vertex-distance conversion.
 - **Imported topography**: reconstruct the corneal surface and simulate on
-  the measured shape, with elevation/axial maps, derived
+  the measured shape, with elevation/axial/tangential maps, derived
   SimK/e/apex/coverage indices, and fitted-conic extrapolation (hatched)
   beyond the measured radius. Sources: Keratron Scout binary elevation
   (drop the `.ZLB` file together with its companion `.XLB` for per-point
@@ -51,8 +51,11 @@ python3 -m http.server 8000
   generic custom design with direct zone radii/widths and an RGP mode
   (base curve + diameter, tear lens and recommended power).
 - **Canvas fluorescein rendering** from the simulated tear-layer thickness
-  (dark = bearing, bright green = pooling), decentration sliders, and a
-  horizontal tear-layer profile chart.
+  (dark = bearing, bright green = pooling), decentration sliders, a
+  flat-vs-steep-meridian tear-layer profile chart, and hover readouts
+  (x/y, sag/elevation, axial/tangential power, tear-layer µm) on the
+  pattern and topography maps. Fit metrics sample both principal
+  meridians through the (possibly decentred) lens centre.
 - **Power outputs**: corneal-plane Rx, approximate base curve, corneal
   flattening, estimated lens power, predicted morning residual (ortho-k);
   tear lens and recommended power (RGP).
@@ -106,9 +109,10 @@ python3 -m http.server 8000
 - The lens is seated so minimum tear-layer thickness ≈ 3 µm (touch point;
   ≈10 µm apical-clearance seating for Menicon); there is no lid force,
   tear-film dynamics, corneal biomechanics, or overnight moulding model.
-- The 7 mm-zone power difference (dK-4) and 8 mm-chord elevation difference
-  (Euclid) shown are rough proxies from the conic model; for real fitting,
-  measure tangential/elevation values on topography.
+- The 7 mm-zone power difference (dK-4) is sampled from the tangential
+  power of the reconstructed surface when topography is imported, and is
+  a rough conic proxy on the demo cornea; the 8 mm-chord elevation
+  difference (Euclid) reads the same surface/conic via `corneaSag()`.
 - Fluorescein colour is a tear-thickness visualisation, not a photometric
   simulation.
 
