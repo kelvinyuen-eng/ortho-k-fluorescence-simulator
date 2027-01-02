@@ -1670,7 +1670,12 @@ function assess(p, cornea, lens, m) {
       (m.bearingFlatMm != null
         ? " Flat meridian " + m.bearingFlatMm.toFixed(1) + " mm, steep meridian " +
           m.bearingSteepMm.toFixed(1) + " mm (mean shown)."
-        : ""));
+        : "") +
+      (m.centralBearingMm < min
+        ? " Suggestion: bearing too small — lens vaulting / too much sag; loosen the fit (flatter alignment or less sag depth) one step and re-check."
+        : m.centralBearingMm > max
+          ? " Suggestion: bearing too wide — heavy central touch; steepen / add sag one step, or reduce target, and re-check centration."
+          : ""));
   }
   function edge(min, max, guideLabel, narrowDetail, wideDetail) {
     add(m.edgeLiftMm >= min && m.edgeLiftMm <= max ? "pass" : "warn",
@@ -1681,7 +1686,9 @@ function assess(p, cornea, lens, m) {
   function alignment(detail) {
     add(m.alignmentSdUm <= 15 ? "pass" : "warn",
       "Alignment tear layer mean " + m.alignmentMeanUm.toFixed(0) + " µm, SD " + m.alignmentSdUm.toFixed(0) + " µm",
-      detail);
+      detail + (m.alignmentSdUm > 15
+        ? " Suggestion: uneven alignment — check decentration first, then consider a toric periphery / asymmetricity step if one meridian pools while the other bears."
+        : ""));
   }
   function diameter(chosen, suggested, ruleLabel) {
     var cov = coveragePct(chosen, cornea.hvid);
@@ -1723,7 +1730,8 @@ function assess(p, cornea, lens, m) {
     var sphEffect = Math.abs(p.target);
     add(sphEffect <= 5.0 ? "pass" : "warn",
       "Sphere effect " + sphEffect.toFixed(2) + " D (guide suggested range ≤ 5.00 D)",
-      "Suggested treatment range: sphere to −5.00 D, cylinder to −1.50 D, K 39.0–46.5 D.");
+      "Suggested treatment range: sphere to −5.00 D, cylinder to −1.50 D, K 39.0–46.5 D." +
+      (sphEffect > 5.0 ? " Suggestion: beyond guide range — expect incomplete correction / regression; discuss partial treatment or alternative correction, do not just steepen further." : ""));
     var dk4Toric = p.dk4Variant === "dk4-toric";
     add(Math.abs(cornea.rxCyl) <= (dk4Toric ? 4.0 : 1.5) ? "pass" : "warn",
       "Refractive cylinder " + cornea.rxCyl.toFixed(2) + " D (" +
@@ -1732,7 +1740,8 @@ function assess(p, cornea, lens, m) {
     var kIn = cornea.flatK >= 39 && cornea.steepK <= 46.5;
     add(kIn ? "pass" : "warn",
       "Keratometry " + cornea.flatK.toFixed(2) + " / " + cornea.steepK.toFixed(2) + " D (guide 39.0–46.5 D)",
-      kIn ? "Within suggested range." : "Outside the guide's suggested keratometry range.");
+      kIn ? "Within suggested range."
+        : "Outside the guide's suggested keratometry range. Suggestion: flat K < 39 D seats loosely (watch decentration, consider larger OAD); steep K > 46.5 D seats tight (looser Ref-K step, watch staining) — trial-lens assessment essential.");
 
     // 7 mm-zone power difference estimate (rough proxy — measure on the
     // tangential map for real fitting).
@@ -1758,7 +1767,7 @@ function assess(p, cornea, lens, m) {
       var cylTarget = p.dk4CylTarget != null ? p.dk4CylTarget : cornea.rxCyl;
       add(cylTarget >= -4.0 && cylTarget <= 0 ? "pass" : "warn",
         "Cylinder target " + cylTarget.toFixed(2) + " DC (guide effect to −4.00 DC)",
-        cylTarget < -4.0 ? "Beyond the guide's toric effect range — expect residual cylinder."
+        cylTarget < -4.0 ? "Beyond the guide's toric effect range — expect residual cylinder. Suggestion: plan spectacle / soft-lens top-up for the remainder rather than over-torquing the band."
           : "Within the guide's toric range.");
     } else {
       add(pd7 <= 1.5 ? "pass" : "warn",
@@ -1789,7 +1798,10 @@ function assess(p, cornea, lens, m) {
         "Dual Axis RZD difference " + rzdDiff + " µm, LZA difference " +
         Math.abs(p.crtLza2 - p.crtLza) + "° (guide max 200 µm / 5°)",
         "Guide starting point: 0.75–1.50 D cyl ≈ 50 µm RZD difference; 1.50–1.75 D ≈ 75 µm. " +
-        "Rendered as toric periphery (pair 1 = flat meridian, pair 2 = steep — assumption).");
+        "Rendered as toric periphery (pair 1 = flat meridian, pair 2 = steep — assumption)." +
+        (rzdDiff > 200 || Math.abs(p.crtLza2 - p.crtLza) > 5
+          ? " Suggestion: bring the difference back inside 200 µm / 5° — excess differential risks rocking and uneven treatment."
+          : ""));
     } else {
       var cyl = Math.abs(cornea.steepK - cornea.flatK);
       add(cyl < 0.75 ? "pass" : "warn",
@@ -1814,7 +1826,14 @@ function assess(p, cornea, lens, m) {
       "Candidate range: myopia " + myopia.toFixed(2) + " D, cyl " + Math.abs(cornea.rxCyl).toFixed(2) +
       " D, flat K " + cornea.flatK.toFixed(2) + " D (guide ≤5.00 / ≤1.50 / 39.00–47.00, age ≥6)",
       "Euclid fitting guide treatment range. Target = spherical equivalent + 0.75 D overcorrection; " +
-      "lens power fixed +0.50 D; target over-refraction +0.50 D.");
+      "lens power fixed +0.50 D; target over-refraction +0.50 D." +
+      (myopia > 5 || Math.abs(cornea.rxCyl) > 1.5 || !kEu
+        ? " Suggestion: outside guide range — " +
+          (Math.abs(cornea.rxCyl) > 1.5 ? "consider the toric variant; " : "") +
+          (myopia > 5 ? "expect residual myopia / slower effect; " : "") +
+          (!kEu ? "flat K outside 39–47 D seats unpredictably, trial lens essential; " : "") +
+          "confirm candidacy before ordering."
+        : ""));
     var sagDiff = sagDifferenceUm(cornea, 8);
     add(sagDiff <= 30 ? "pass" : "warn",
       "Est. elevation difference at 8 mm chord ≈ " + sagDiff.toFixed(0) + " µm (toric if > 30 µm)",
@@ -1838,7 +1857,7 @@ function assess(p, cornea, lens, m) {
     }
     if (cornea.ecc < 0.35) {
       add("warn", "Low corneal e-value (" + cornea.ecc.toFixed(2) + ")",
-        "Guide: low e-values may need longer adaptation / enhanced design.");
+        "Guide: low e-values may need longer adaptation / enhanced design. Suggestion: warn the patient about slower / incomplete flattening and schedule closer topography follow-up.");
     }
     add("pass", "Follow-up (guide)", "1 day, 1 week, 1 month, then 3, 6 and 12 months.");
   } else if (design === "contex") {
@@ -1864,7 +1883,9 @@ function assess(p, cornea, lens, m) {
     alignment("Lens riding high or low is corrected through the alignment zone in changes of at least 0.50 D.");
     add(p.dlOz >= 5.0 && p.dlOz <= 6.2 ? "pass" : "warn",
       "Optic zone " + p.dlOz.toFixed(1) + " mm (reported range 5.0–6.2 mm)",
-      "Smaller optic zones increase relative peripheral plus; watch night-vision symptoms with large pupils.");
+      "Smaller optic zones increase relative peripheral plus; watch night-vision symptoms with large pupils." +
+      (p.dlOz < 5.0 ? " Suggestion: below reported range — check pupil size; enlarge OZ if night glare is a concern."
+        : p.dlOz > 6.2 ? " Suggestion: above reported range — peripheral plus effect weakens; reduce OZ if myopia control is the goal." : ""));
   } else if (design === "menicon") {
     diameter(p.mnDia, suggestMeniconDiameter(cornea.hvid), "diameter from corneal diameter (assumption HVID − 0.9)");
     bearing(3, 5, "assumption",
@@ -1877,12 +1898,17 @@ function assess(p, cornea, lens, m) {
     add(m.centreTltUm >= 5 && m.centreTltUm <= 20 ? "pass" : "warn",
       "Apical clearance ≈ " + m.centreTltUm.toFixed(0) + " µm (design target ≈10 µm)",
       "Bloom Night maintains central clearance when compression factor changes; Z Night clearance " +
-      "changes with base curve. Simulated value depends on seating assumption.");
+      "changes with base curve. Simulated value depends on seating assumption." +
+      (m.centreTltUm < 5 ? " Suggestion: clearance too low — central touch risk; flatten base curve / reduce compression factor."
+        : m.centreTltUm > 20 ? " Suggestion: clearance too high — vaulting; steepen base curve / increase compression factor." : ""));
     var bloom = meniconIsBloom(p);
     add(!bloom || Math.abs(Math.min(0, cornea.rxSph)) <= 4 ? "pass" : "warn",
       bloom ? "Bloom Night range: myopia to −4.00 D (CE myopia management)" : "Z Night: myopia correction design",
       "Material Menicon Z (tisilfocon A), Dk 163. Toric variant available for higher corneal astigmatism. " +
-      "Fitting via Easyfit software from topography; certified fitters only.");
+      "Fitting via Easyfit software from topography; certified fitters only." +
+      (bloom && Math.abs(Math.min(0, cornea.rxSph)) > 4
+        ? " Suggestion: myopia beyond Bloom Night CE range — Z Night is the myopia-correction design to consider instead."
+        : ""));
     if (meniconIsToric(p)) {
       var landR = Math.max(3.5, p.mnDia / 2 - 0.4);
       var estDiff = sagDifferenceUm(cornea, landR * 2);
@@ -1926,10 +1952,12 @@ function assess(p, cornea, lens, m) {
       "Typical RGP diameters sit well inside the limbus; assess movement and lid interaction on eye.");
     add(m.centreTltUm < 12 ? "pass" : "warn",
       "Central tear layer ≈ " + m.centreTltUm.toFixed(0) + " µm",
-      m.centreTltUm < 12 ? "Central alignment / light touch." : "Central pooling — base curve may be steep relative to flat K.");
+      m.centreTltUm < 12 ? "Central alignment / light touch."
+        : "Central pooling — base curve may be steep relative to flat K. Suggestion: flatten base curve 0.05 mm and re-check the pattern.");
     add(m.edgeLiftMm >= 0.2 ? "pass" : "warn",
       "Edge-lift width ≈ " + m.edgeLiftMm.toFixed(2) + " mm",
-      "Adequate edge lift supports tear exchange and lens removal.");
+      m.edgeLiftMm >= 0.2 ? "Adequate edge lift supports tear exchange and lens removal."
+        : "Edge lift too narrow — tear exchange and removal suffer. Suggestion: flatten peripheral curve / increase edge lift one step.");
   }
   return checks;
 }
