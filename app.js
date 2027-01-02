@@ -1166,30 +1166,30 @@ function buildOrthoKLens(p, cornea) {
   var radius = p.oad / 2;
   var bcD = p.refK + p.target - p.jessen;
   var alignTo = Math.max(4.0, radius - 0.4);
-  function zonesFor(alignD, steepShift) {
+  var cvaShift = (p.cva || 0) / 1000;
+  var evShift = (p.ev || 0) / 1000;
+  function zonesFor(alignD, steepShift, withCvaEv) {
     var s = steepShift || 0;
+    var cva = withCvaEv ? cvaShift : 0;
+    var ev = withCvaEv ? evShift : 0;
     /* Differential ramps with radius (corneal sag difference grows ~r²):
      * full value only at the outer alignment radius, else the steep
-     * reverse zone perches and vaults the centre. */
+     * reverse zone perches and vaults the centre. CVA shifts the BOZ by
+     * −cva and ramps back to 0 across the reverse zone (C0 continuous,
+     * preserving lensSag(0) = −cva); EV ramps to −ev across the
+     * peripheral zone (raising the edge with no boundary step). */
     var revFrac = Math.pow(3.9 / alignTo, 2);
     return buildZones([
-      { to: 3.0, powerD: bcD },
-      { to: 3.9, powerD: alignD + 2.25, shiftStart: 0, shiftEnd: s * revFrac },
+      { to: 3.0, powerD: bcD, shiftStart: -cva, shiftEnd: -cva },
+      { to: 3.9, powerD: alignD + 2.25, shiftStart: -cva, shiftEnd: s * revFrac },
       { to: alignTo, powerD: alignD, shiftStart: s * revFrac, shiftEnd: s },
-      { to: radius, powerD: alignD - 7.0, shiftStart: s, shiftEnd: s }
+      { to: radius, powerD: alignD - 7.0, shiftStart: s, shiftEnd: s - ev }
     ]);
   }
   var alignD = cornea
-    ? solveAlignmentPower(cornea, function (a) { return zonesFor(a, 0); }, alignTo) + (p.refK - cornea.flatK)
+    ? solveAlignmentPower(cornea, function (a) { return zonesFor(a, 0, false); }, alignTo) + (p.refK - cornea.flatK)
     : p.refK - 1.25; // no cornea supplied (legacy direct call): old offset
-  function finish(zones) {
-    // CVA: +10 µm central volume = base optic zone vaulted 10 µm further
-    // from cornea (sag offset reduced); EV: +10 µm raises the edge.
-    zones[0].offset -= p.cva / 1000;
-    zones[zones.length - 1].offset -= p.ev / 1000;
-    return zones;
-  }
-  var lens = { radius: radius, zones: finish(zonesFor(alignD, 0)), bcD: bcD, alignD: alignD };
+  var lens = { radius: radius, zones: zonesFor(alignD, 0, true), bcD: bcD, alignD: alignD };
   if (p.dk4Variant === "dk4-toric" && cornea) {
     var band = effectiveDk4Band(p, cornea);
     var diff = dk4BandSagDiffMm(band, cornea, alignTo);
@@ -1197,7 +1197,7 @@ function buildOrthoKLens(p, cornea) {
     lens.toricSagDiffUm = diff * 1000;
     if (diff > 0) {
       lens.zonesFlat = lens.zones;
-      lens.zonesSteep = finish(zonesFor(alignD, diff));
+      lens.zonesSteep = zonesFor(alignD, diff, true);
       lens.toricAxisRad = (cornea.axis * Math.PI) / 180;
     }
   }
@@ -1519,18 +1519,33 @@ function buildLens(p, cornea) {
 
 /**
  * Tear-layer thickness field. Lens centre may be decentred by (decX, decY).
- * Seating: shift lens so minimum TLT over the lens footprint is ~3 µm.
- * Returns { tltAt(x,y)->µm|null, seatMm }.
+ * Tilt: a decentred rigid lens tilts to lie tangent to the cornea rather
+ * than floating parallel to the apex plane (without tilt, a 0.5 mm shift
+ * lifts the centre ~370 µm). Uses the local corneal slope (tiltX, tiltY)
+ * at (decX, decY) in the small-angle approximation (tilt = 0 when centred
+ * on a symmetric cornea).
+ * Seating: shift lens vertically so minimum TLT over the optic/alignment
+ * footprint is seatUm (default ~3 µm).
+ * Returns { tltAt(x,y)->µm|null, seatMm, tiltX, tiltY }.
  */
 function makeTltField(cornea, lens, decX, decY) {
+  decX = decX || 0; decY = decY || 0;
+  function corneaSagXY(x, y) {
+    return corneaSag(Math.hypot(x, y), Math.atan2(y, x), cornea);
+  }
+  var tiltX = 0, tiltY = 0;
+  if (decX !== 0 || decY !== 0) {
+    var h = 0.2;
+    tiltX = (corneaSagXY(decX + h, decY) - corneaSagXY(decX - h, decY)) / (2 * h);
+    tiltY = (corneaSagXY(decX, decY + h) - corneaSagXY(decX, decY - h)) / (2 * h);
+  }
   function rawClearanceMm(x, y) {
     var lx = x - decX, ly = y - decY;
     var lr = Math.hypot(lx, ly);
     var ls = lensSag(lr, lens, Math.atan2(ly, lx));
     if (ls == null) return null;
-    var cr = Math.hypot(x, y);
-    var cs = corneaSag(cr, Math.atan2(y, x), cornea);
-    return cs - ls;
+    var cs = corneaSagXY(x, y);
+    return cs - (ls + tiltX * lx + tiltY * ly);
   }
   // Seat on the optic/alignment zones only — the peripheral (edge-lift) zone
   // must not be the touch point.
@@ -1547,6 +1562,8 @@ function makeTltField(cornea, lens, decX, decY) {
   var seat = (lens.seatUm != null ? lens.seatUm : 3) / 1000 - min; // min TLT = seatUm (default 3 µm)
   return {
     seatMm: seat,
+    tiltX: tiltX,
+    tiltY: tiltY,
     tltAt: function (x, y) {
       var c = rawClearanceMm(x, y);
       return c == null ? null : (c + seat) * 1000; // µm
@@ -1595,11 +1612,13 @@ function profileMetrics(field, lens, decX, decY, axisDeg) {
     return w;
   }
   /* Edge-lift width: from each edge inward while TLT > EDGE_LIFT_TLT_UM,
-   * averaged over the two ends of the meridian. */
+   * averaged over the two ends of the meridian (capped at 1.5 mm so wide
+   * steep-meridian pooling is reported accurately without entering the OZ). */
   function edgeWidth(angle) {
     var ux = Math.cos(angle), uy = Math.sin(angle), total = 0;
+    var maxEdge = Math.min(1.5, Math.max(0.8, lens.radius - 3.0));
     [1, -1].forEach(function (side) {
-      for (var d = 0; d < 0.8; d += 0.02) {
+      for (var d = 0; d < maxEdge; d += 0.02) {
         var s = side * (lens.radius - 0.005 - d); // just inside edge: exact radius can round outside off-axis
         var tlt = field.tltAt(decX + s * ux, decY + s * uy);
         if (tlt != null && tlt > EDGE_LIFT_TLT_UM) total += 0.02; else break;
@@ -2101,6 +2120,7 @@ function tltColour(tlt) {
     [0, [4, 18, 12]], [8, [8, 38, 24]], [20, [12, 64, 36]],
     [45, [20, 110, 58]], [80, [52, 150, 84]], [130, [120, 190, 130]]
   ];
+  if (tlt <= stops[0][0]) return stops[0][1];
   for (var i = 1; i < stops.length; i++) {
     if (tlt <= stops[i][0]) {
       var a = stops[i - 1], b = stops[i];
@@ -2671,7 +2691,7 @@ if (typeof module !== "undefined" && module.exports) {
     buildDreamLens: buildDreamLens, buildMeniconLens: buildMeniconLens,
     buildGenericLens: buildGenericLens, buildRgpLens: buildRgpLens,
     buildLens: buildLens,
-    makeTltField: makeTltField, profileMetrics: profileMetrics,
+    makeTltField: makeTltField, profileMetrics: profileMetrics, tltColour: tltColour,
     assess: assess, powerOutputs: powerOutputs, legacyDesign: legacyDesign,
     parseTopography: parseTopography, parseKeratronZlb: parseKeratronZlb,
     reconstructCornea: reconstructCornea,

@@ -93,7 +93,7 @@ test("every design at defaults: finite, plausible metrics and checks", () => {
     }
     assert.ok(m.centralBearingMm > (design === "rgp" ? 1.2 : 1.5) && m.centralBearingMm < 5.5,
       `${design} bearing ${m.centralBearingMm}`);
-    assert.ok(m.edgeLiftMm >= 0 && m.edgeLiftMm <= 0.8, `${design} edge ${m.edgeLiftMm}`);
+    assert.ok(m.edgeLiftMm >= 0 && m.edgeLiftMm <= 1.5, `${design} edge ${m.edgeLiftMm}`);
     assert.ok(m.maxTltUm > 20 && m.maxTltUm < 250, `${design} maxTLT ${m.maxTltUm}`);
     const checks = app.assess(p, cornea, lens, m);
     assert.ok(checks.length >= 3, `${design} checks`);
@@ -195,7 +195,7 @@ test("Kelvin's dK-4 case: bull's-eye, not deep pooling", () => {
     { refK: 40.0, target: -2.25, oad: 11.5, jessen: 0.75, cva: 0, ev: -10 });
   assert.ok(m.centreTltUm <= 15, `centre TLT ${m.centreTltUm} µm`);
   assert.ok(m.centralBearingMm >= 2.5, `bearing ${m.centralBearingMm} mm`);
-  assert.ok(m.edgeLiftMm >= 0.2 && m.edgeLiftMm <= 0.7, `edge lift ${m.edgeLiftMm} mm`);
+  assert.ok(m.edgeLiftMm >= 0.2 && m.edgeLiftMm <= 1.0, `edge lift ${m.edgeLiftMm} mm`);
   // Centre 3 µm; flat-meridian bearing ≈3.76 mm (the old horizontal-only
   // pin). Combined bearing is now the flat/steep mean (steep ≈3.12 mm on
   // this 1.25 D cyl cornea), so ≈3.44 mm.
@@ -211,7 +211,7 @@ test("guide-conformant dK-4 sweep: K × e × target all bear centrally", () => {
       { refK: k, target: t, oad: 11.0, jessen: 0.75, cva: 0, ev: 0 });
     assert.ok(m.centreTltUm <= 20, `K${k} e${e} t${t} centre ${m.centreTltUm} µm`);
     assert.ok(m.centralBearingMm >= 2.5, `K${k} e${e} t${t} bearing ${m.centralBearingMm} mm`);
-    assert.ok(Number.isFinite(m.edgeLiftMm) && m.edgeLiftMm >= 0.1 && m.edgeLiftMm <= 0.8,
+    assert.ok(Number.isFinite(m.edgeLiftMm) && m.edgeLiftMm >= 0.1 && m.edgeLiftMm <= 1.2,
       `K${k} e${e} t${t} edge ${m.edgeLiftMm} mm`);
   }
 });
@@ -233,6 +233,13 @@ test("adjustment directions preserved after calibration", () => {
   assert.ok(sagCentre({ cva: 10 }) < sagCentre({}) - 9, "CVA +10 increases central clearance");
   assert.ok(sagCentre({ cva: -10 }) > sagCentre({}) + 9, "CVA −10 decreases central clearance");
   assert.ok(dk({ cva: 10 }).m.centreTltUm >= baseDk.m.centreTltUm, "CVA +10 does not reduce centre TLT");
+  // CVA/EV ramp smoothly with zero zone-boundary step discontinuity.
+  const cvaEvLens = dk({ cva: 10, ev: 10 }).lens;
+  for (let i = 0; i < cvaEvLens.zones.length - 1; i++) {
+    const r = cvaEvLens.zones[i].to;
+    assert.ok(Math.abs(app.lensSag(r + 1e-7, cvaEvLens) - app.lensSag(r - 1e-7, cvaEvLens)) * 1000 < 0.01,
+      `C0 continuous at r=${r}`);
+  }
   // EV +10 raises the edge: wider edge lift, less edge sag.
   assert.ok(dk({ ev: 10 }).m.edgeLiftMm > dk({ ev: -10 }).m.edgeLiftMm, "EV +10 widens edge lift");
   assert.ok(app.lensSag(5.7, dk({ ev: 10 }).lens) < app.lensSag(5.7, dk({ ev: -10 }).lens),
@@ -268,7 +275,7 @@ test("other designs at Kelvin's cornea with guide/default parameters", () => {
     assert.ok(Number.isFinite(m.centreTltUm), `${design} centre finite`);
     assert.ok(m.centreTltUm <= 20, `${design} centre ${m.centreTltUm} µm`);
     assert.ok(m.centralBearingMm >= 2.0, `${design} bearing ${m.centralBearingMm} mm`);
-    assert.ok(m.edgeLiftMm >= 0.15 && m.edgeLiftMm <= 0.7, `${design} edge ${m.edgeLiftMm} mm`);
+    assert.ok(m.edgeLiftMm >= 0.15 && m.edgeLiftMm <= 1.2, `${design} edge ${m.edgeLiftMm} mm`);
     if (design === "menicon") {
       assert.ok(m.centreTltUm >= 8 && m.centreTltUm <= 12,
         `menicon apical clearance ≈10 µm, got ${m.centreTltUm}`);
@@ -735,4 +742,27 @@ test("centralFit holds eccentricity fixed to avoid K-e collinearity SimK bias", 
   assert.ok(Math.abs(surface.indices.simKSteep - truth.steepK) < 0.15,
     `simKSteep ${surface.indices.simKSteep} vs ${truth.steepK}`);
 });
+
+test("tltColour clamps below 0 µm and above 130 µm", () => {
+  assert.deepStrictEqual(app.tltColour(-32), [4, 18, 12]);
+  assert.deepStrictEqual(app.tltColour(0), [4, 18, 12]);
+  assert.deepStrictEqual(app.tltColour(200), [120, 190, 130]);
+  assert.strictEqual(app.tltColour(null), null);
+});
+
+test("makeTltField tilts decentred lens to stay seated on cornea", () => {
+  const sph = Object.assign({}, cornea, { flatK: 42.5, steepK: 42.5 });
+  const lens = app.buildLens(Object.assign({}, base, { design: "dk4" }), sph);
+  const f0 = app.makeTltField(sph, lens, 0, 0);
+  const fX = app.makeTltField(sph, lens, 0.5, 0);
+  const fY = app.makeTltField(sph, lens, 0, 0.5);
+  assert.strictEqual(f0.tiltX, 0);
+  assert.strictEqual(f0.tiltY, 0);
+  assert.ok(fX.tiltX > 0.05 && Math.abs(fX.tiltY) < 1e-9);
+  assert.ok(Math.abs(fX.tiltX - fY.tiltY) < 1e-9, "symmetric tilt in X and Y");
+  /* Without tilt, 0.5 mm decentration lifted the centre ~370 µm. */
+  assert.ok(fX.tltAt(0.5, 0) < 80, `tilted centre TLT ${fX.tltAt(0.5, 0)} µm`);
+  assert.ok(Math.abs(fX.tltAt(0.5, 0) - fY.tltAt(0, 0.5)) < 1e-6);
+});
+
 
