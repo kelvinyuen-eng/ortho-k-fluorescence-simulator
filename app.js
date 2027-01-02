@@ -2649,10 +2649,6 @@ function init() {
   document.getElementById("topoLoadPaste").addEventListener("click", function () {
     loadTopographyText(document.getElementById("topoPaste").value, "", "pasted data");
   });
-  document.getElementById("topoLoadSample").addEventListener("click", function () {
-    loadTopographyText(syntheticTopographyText(), "sample-topography.csv",
-      "synthetic sample (not patient data)");
-  });
   document.getElementById("topoClear").addEventListener("click", function () {
     importedSurface = null; topoMapCache = null;
     document.getElementById("corneaSource").value = "demo";
